@@ -10,11 +10,11 @@ Nothing here has run on Microsoft Fabric. The code builds a plan, checks the par
 - `deploy/pl_ledger_daily.schedule.json`: the schedule of the pipeline, kept apart from the item folder. It is disabled.
 - `src/ledgerfabric/deploy.py`: the checker, the plan and the wrapper.
 
-The file holds no tenant id, workspace id or secret. The checker rejects a search text or a replacement that holds an id-like value other than the all-zero placeholder, or one of the words secret, password or token. It does not read YAML comments.
+The file holds no tenant id, workspace id or secret. The checker rejects a search text or a replacement that holds an id-like value (32 hex digits, with or without the GUID hyphens) other than the all-zero placeholder, or one of the words secret, password or token. It does not read YAML comments.
 
 ## Check and dry run
 
-`make plan` runs `python -m ledgerfabric.deploy workspace`. It checks `parameter.yml`, the item folders and the schedule files (each pipeline needs `deploy/<name>.schedule.json`), then prints the plan for `PPE` and `PROD`. Add a second argument (`python -m ledgerfabric.deploy workspace PROD`) for one environment. It exits 1 and prints each problem when a check fails. The output for `PPE` is:
+`make plan` runs `python -m ledgerfabric.deploy workspace`. It checks `parameter.yml`, the item folders and the schedule files (each pipeline needs `deploy/<name>.schedule.json` whose `item` is `<name>`), then prints the plan for `PPE` and `PROD`. Add a second argument (`python -m ledgerfabric.deploy workspace PROD`) for one environment. It exits 1 and prints each problem when a check fails, and also when it gets more than two arguments. A hidden folder, or a folder name with control characters, in the deploy folder stops the plan and the deploy. The output for `PPE` is:
 
 ```
 environment PPE
@@ -34,7 +34,7 @@ The publish lines are sorted by name. They do not state the order in which fabri
 
 ## Parameter checker rules
 
-Rule names as the checker reports them: `shape`, `section`, `section_type`, `entry_type`, `missing_key`, `unknown_key`, `text`, `regex`, `replace_type`, `environment`, `value_type`, `real_id`, `secret_word`, `item_type`, `item_name`, `key_form`, `not_found`.
+Rule names as the checker reports them: `shape`, `section`, `section_type`, `entry_type`, `missing_key`, `unknown_key`, `text`, `regex`, `replace_type`, `environment`, `value_type`, `real_id`, `secret_word`, `item_type`, `item_name`, `key_form`, `not_found`, `parse`.
 
 Limits of the checker:
 
@@ -43,7 +43,7 @@ Limits of the checker:
 - The file must hold at least one section.
 - `is_regex` must be absent or the text `"false"`. A YAML boolean is rejected. `find_key` must be a plain dotted path such as `$.a.b`.
 - Every replace value must exist for both `PPE` and `PROD`.
-- Files in an item folder that are larger than 1 MiB, are not UTF-8 or are links are skipped without a message, so hit counts and `not_found` leave them out.
+- Files in an item folder that are larger than 1 MiB, are not UTF-8 or are links are skipped without a message by the text search, so hit counts and `find_replace` leave them out. For `key_value_replace`, a `.json` file of the item that cannot be read or parsed (a byte order mark, deep nesting, a repeated key, too large, a link) is reported as `parse`.
 - fabric-cicd has its own validation, which this check does not copy. A test runs the offline function `validate_parameter_file` of fabric-cicd 1.4.0 on the shipped file for `PPE` and `PROD`. That is not a deploy.
 
 ## Text replacement model
@@ -54,11 +54,13 @@ Limits of the checker:
 
 `deploy(api, root, environment, workspace_id, credential, remove_orphans=False)` first checks the environment, `parameter.yml`, the item folders, the schedule files and the workspace id (a GUID other than the all-zero placeholder), and makes no call when a check fails. Then it builds `FabricWorkspace` with `repository_directory`, `item_type_in_scope`, `environment`, `workspace_id` and `token_credential`, calls `publish_all_items`, and calls `unpublish_all_orphan_items` only when `remove_orphans` is true, after the publish. The credential comes from the caller. The module reads no environment variable and stores nothing.
 
+Limits of the orphan removal, read in the fabric-cicd 1.4.0 code and not run: it visits only item types in `item_type_in_scope`, and the wrapper builds that list from the folders still present. When the last item of a type is removed from the folder, its deployed copy is therefore not removed. The same code also skips orphans of some types, `Lakehouse` and `Warehouse` among them, unless a feature flag is on, and the wrapper sets no flag.
+
 fabric-cicd is pinned at 1.4.0 in the extra `deploy` and in the dev extra, and `real_api()` imports it inside one function. The tests run the wrapper against a fake workspace that records its calls. One test binds the arguments the wrapper passes to the signatures of the installed fabric-cicd. The CLI has no deploy command and deploys nothing. The wrapper publishes when code calls `deploy` with `real_api()`, which has not been done.
 
 ## Schedule file
 
-The format of `deploy/pl_ledger_daily.schedule.json` is not confirmed. The fields (`jobType`, `enabled`, a daily `configuration` with `times`, `startDateTime`, `endDateTime` and `localTimeZoneId`) are written without a sample from Fabric: no export and no API response was compared. The checker tests only our own rules: a file for each pipeline, a known pipeline, `jobType` `Pipeline`, a boolean `enabled`, the type `Daily`, valid `HH:MM` times and a start before the end, both with a time zone offset or both without. The rule names are `missing`, `shape`, `unknown_key`, `item`, `job_type`, `enabled`, `type`, `zone`, `window` and `times`. Creating the schedule through the API is not coded.
+The format of `deploy/pl_ledger_daily.schedule.json` is not confirmed. The fields (`jobType`, `enabled`, a daily `configuration` with `times`, `startDateTime`, `endDateTime` and `localTimeZoneId`) are written without a sample from Fabric: no export and no API response was compared. The checker tests only our own rules: a file for each pipeline, a known pipeline, `jobType` `Pipeline`, a boolean `enabled`, the type `Daily`, valid `HH:MM` times and a start before the end, both with a time zone offset or both without. Each problem names the file. The rule names are `missing`, `file_name`, `shape`, `unknown_key`, `item`, `job_type`, `enabled`, `type`, `zone`, `window` and `times`. Creating the schedule through the API is not coded.
 
 ## Deployment pipelines (portal and API, not coded)
 

@@ -12,6 +12,7 @@ from synthbiz.generate import Params, generate
 from synthbiz.io import write_dataset
 
 from ledgerfabric.batches import split_batches, write_batch_files
+from ledgerfabric.items import no_duplicates
 from ledgerfabric.local import make_procedure_runner, make_runner
 from ledgerfabric.pipeline import PipelineRun, clean, run_local
 from ledgerfabric.report import TABLE_ROWS, TableView, render_page
@@ -116,7 +117,8 @@ def main(argv: list[str]) -> int:
         check_target(out)
         with tempfile.TemporaryDirectory() as folder:
             runs, tables = run_all(args.months, args.seed, args.fail, Path(folder))
-        data = json.loads(PIPELINE.read_text(encoding="utf-8"))
+        text = PIPELINE.read_text(encoding="utf-8")
+        data = json.loads(text, object_pairs_hook=no_duplicates)
         title = "ledgerfabric: local pipeline run"
         if args.fail:
             title = "ledgerfabric: local pipeline run with a planted failure"

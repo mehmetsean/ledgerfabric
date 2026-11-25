@@ -3,7 +3,7 @@ import re
 import stat
 import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -17,6 +17,7 @@ from ledgerfabric.items import (
     check_workspace,
     list_dir,
     look,
+    no_duplicates,
 )
 from ledgerfabric.pipeline import clean
 
@@ -33,6 +34,7 @@ SECTIONS: dict[str, tuple[str, set[str]]] = {
 }
 REQUIRED = ("replace_value", "item_type", "item_name")
 ZERO_GUID = "00000000-0000-0000-0000-000000000000"
+HEX_ID = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", re.IGNORECASE)
 SECRET_WORDS = re.compile(r"secret|password|token", re.IGNORECASE)
 SIMPLE_PATH = re.compile(r"\$(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 CLOCK = re.compile(r"[0-2][0-9]:[0-5][0-9]")
@@ -50,6 +52,8 @@ class UniqueLoader(yaml.SafeLoader):  # type: ignore[misc]
     def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
         seen: set[Any] = set()
         for key_node, _ in node.value:
+            if not isinstance(key_node, yaml.ScalarNode):
+                raise DeployError("a YAML key must be a single value")
             key = self.construct_object(key_node, deep=True)
             str(key)
             if key in seen:
@@ -98,15 +102,18 @@ def read_text(path: Path) -> str | None:
 def load_file(path: Path, parse: Any) -> Any:
     text = read_text(path)
     if text is None:
-        raise DeployError(f"cannot read {path.name} as small UTF-8 text")
-    return parse(text)
+        raise DeployError(f"cannot read {clean(path.name)} as small UTF-8 text")
+    try:
+        return parse(text)
+    except DeployError as error:
+        raise DeployError(f"{clean(path.name)}: {error}") from None
 
 
 def parse_json(text: str) -> Any:
     try:
-        return json.loads(text)
+        return json.loads(text, object_pairs_hook=no_duplicates)
     except (ValueError, RecursionError):
-        raise DeployError("the JSON text is not valid") from None
+        raise DeployError("the JSON text is not valid or repeats a key") from None
 
 
 def item_folder(root: Path, name: object, kind: object) -> Path | None:
@@ -126,8 +133,12 @@ def item_folders(root: Path) -> list[Path]:
         raise DeployError("cannot list the deploy folder")
     found = []
     for path in children:
-        suffix = path.suffix.removeprefix(".")
-        if kind_of(path) == "dir" and suffix in ITEM_TYPES:
+        if kind_of(path) != "dir":
+            continue
+        name = path.name
+        if name.startswith(".") or clean(name, len(name)) != name:
+            raise DeployError(f"hidden or unprintable folder name: {clean(name)}")
+        if path.suffix.removeprefix(".") in ITEM_TYPES:
             found.append(path)
     return found
 
@@ -157,17 +168,20 @@ def json_value(data: Any, key_path: str) -> Any:
 
 
 def pipeline_value(folder: Path, key_path: str) -> Any:
-    for name, text in item_texts(folder):
-        if name.endswith(".json"):
-            try:
-                return json_value(parse_json(text), key_path)
-            except (KeyError, DeployError):
-                continue
+    for path in sorted(folder.rglob("*.json")):
+        if kind_of(path) == "dir":
+            continue
+        data = load_file(path, parse_json)
+        try:
+            return json_value(data, key_path)
+        except KeyError:
+            continue
     raise KeyError(key_path)
 
 
 def check_private(label: str, what: str, value: str) -> list[Problem]:
-    if any(found != ZERO_GUID for found in GUID.findall(value)):
+    ids = GUID.findall(value) + HEX_ID.findall(value)
+    if any(found.strip("0-") for found in ids):
         return [Problem(label, "real_id", f"{what} looks like it holds an id")]
     if SECRET_WORDS.search(value):
         return [Problem(label, "secret_word", f"{what} looks secret")]
@@ -213,6 +227,8 @@ def check_target(
             pipeline_value(folder, find)
         except KeyError:
             return [Problem(label, "not_found", "find_key is in no JSON file")]
+        except DeployError as error:
+            return [Problem(label, "parse", str(error))]
         return []
     if not any(find in text for _, text in item_texts(folder)):
         return [Problem(label, "not_found", "find_value is in no file of the item")]
@@ -332,9 +348,20 @@ def schedule_problems(root: Path) -> list[Problem]:
     for item in item_folders(root):
         name = f"{item.stem}.schedule.json"
         if item.suffix == ".DataPipeline" and kind_of(folder / name) != "file":
-            problems.append(Problem("schedule", "missing", f"no deploy/{name}"))
+            problems.append(
+                Problem(f"deploy/{name}", "missing", "this pipeline needs the file")
+            )
     for path in sorted(folder.glob("*.schedule.json")):
-        problems += check_schedule(load_file(path, parse_json), root)
+        data = load_file(path, parse_json)
+        found = check_schedule(data, root)
+        stem = path.name.removesuffix(".schedule.json")
+        if isinstance(data, dict) and data.get("item") != stem:
+            found.append(
+                Problem("schedule", "file_name", "item must equal the file name")
+            )
+        for problem in sorted(found):
+            where = f"deploy/{path.name} {problem.path}"
+            problems.append(replace(problem, path=where))
     return problems
 
 
@@ -436,12 +463,16 @@ def deploy(
 
 def print_problems(problems: list[Problem], out: Any) -> None:
     for problem in problems:
-        print(f"{problem.path} {problem.rule}: {problem.message}", file=out)
+        where, message = clean(problem.path, 200), clean(problem.message, 200)
+        print(f"{where} {problem.rule}: {message}", file=out)
 
 
 def main(argv: list[str] | None = None, out: Any = None) -> int:
     out = out or sys.stdout
     args = argv if argv is not None else sys.argv[1:]
+    if len(args) > 2:
+        print("deploy plan failed: use at most a folder and an environment", file=out)
+        return 1
     root = Path(args[0]) if args else Path("workspace")
     names = [args[1]] if len(args) > 1 else list(ENVIRONMENTS)
     try:

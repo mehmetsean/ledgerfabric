@@ -40,6 +40,7 @@ SCHEDULE = ROOT / "deploy" / "pl_ledger_daily.schedule.json"
 ZERO = "00000000-0000-0000-0000-000000000000"
 GUID_TEXT = "5b2f0c9e-3a41-4d7b-9c1e-6f8a2d4b7e10"
 PIPE = "pl_ledger_daily.DataPipeline"
+BAD_JSON = "the JSON text is not valid or repeats a key"
 KEY = "$.properties.parameters.environment.defaultValue"
 
 
@@ -164,6 +165,8 @@ def test_replace_values_must_be_text_without_ids_or_secrets(root: Path) -> None:
         (f"https://example.test/groups/{GUID_TEXT}/items", "real_id"),
         (f"  {GUID_TEXT}  ", "real_id"),
         (f"{ZERO} and {GUID_TEXT}", "real_id"),
+        (GUID_TEXT.replace("-", ""), "real_id"),
+        (f"abfss://{GUID_TEXT.replace('-', '').upper()}@x.test", "real_id"),
         ("my Password", "secret_word"),
         ("a-token-1", "secret_word"),
         ("client_secret", "secret_word"),
@@ -177,6 +180,9 @@ def test_replace_values_must_be_text_without_ids_or_secrets(root: Path) -> None:
     assert check_parameters(data, root) == []
     data["find_replace"][0]["replace_value"]["PPE"] = f"https://example.test/{ZERO}"
     assert check_parameters(data, root) == []
+    for fine in ["0" * 32, "a" * 31, "a" * 33, "a" * 40]:
+        data["find_replace"][0]["replace_value"]["PPE"] = fine
+        assert check_parameters(data, root) == [], fine
     data["find_replace"][0]["replace_value"]["PPE"] = "ppe " + GUID_TEXT[:8]
     assert check_parameters(data, root) == []
 
@@ -234,8 +240,31 @@ def test_find_key_form_and_presence(root: Path) -> None:
         ], bad
 
 
-def test_find_key_skips_files_that_are_not_json(root: Path) -> None:
-    (root / PIPE / "a_notes.json").write_text("{not json", encoding="utf-8")
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        (b"{not json", "the JSON text is not valid or repeats a key"),
+        (b"\xef\xbb\xbf{}", "the JSON text is not valid or repeats a key"),
+        (b"[" * 100000, "the JSON text is not valid or repeats a key"),
+        (b'{"a": 1, "a": 2}', "the JSON text is not valid or repeats a key"),
+        (b"\xff", "cannot read"),
+        (b" " * (1024 * 1024 + 1), "cannot read"),
+    ],
+)
+def test_find_key_reports_a_json_file_that_did_not_parse(
+    root: Path, content: bytes, message: str
+) -> None:
+    (root / PIPE / "pipeline-content.json").write_bytes(content)
+    data = good()
+    del data["find_replace"]
+    problems = check_parameters(data, root)
+    assert found(problems) == [("key_value_replace[0]", "parse")]
+    assert "pipeline-content.json" in problems[0].message
+    assert message in problems[0].message
+
+
+def test_find_key_skips_a_folder_with_a_json_name(root: Path) -> None:
+    (root / PIPE / "a.json").mkdir()
     assert check_parameters(good(), root) == []
 
 
@@ -366,8 +395,13 @@ def test_parse_yaml_errors_are_clean() -> None:
     ):
         parse_yaml("top:\n  a: 1\n  a: 2\n")
     unreadable = "the YAML text holds a key or value we cannot read"
+    single = "a YAML key must be a single value"
+    for text in ["? [1]\n: 2\n", "? {a: 1}\n: 2\n", "top:\n  ? [1]\n  : 2\n"]:
+        with pytest.raises(DeployError, match=re.escape(single)):
+            parse_yaml(text)
+    with pytest.raises(DeployError, match=re.escape("the YAML text is not valid")):
+        parse_yaml("a: &a {x: 1}\nb: {<<: *a}\n")
     for text in [
-        "? [1]\n: 2\n",
         "[" * 5000,
         "a: 2027-13-45",
         "a: !!int x",
@@ -405,12 +439,27 @@ def test_parse_yaml_tagged_values_never_raise_anything_else(
         pass
 
 
+def test_alias_bomb_in_a_key_is_refused_before_it_is_expanded() -> None:
+    lines = ["a0: &a0 [x, x, x, x, x, x, x, x, x]"]
+    for level in range(1, 10):
+        inner = ", ".join([f"*a{level - 1}"] * 9)
+        lines.append(f"a{level}: &a{level} [{inner}]")
+    text = "\n".join([*lines, "? *a9", ": 1"])
+    assert len(text) < 700
+    expected = "a YAML key must be a single value"
+    with pytest.raises(DeployError, match=re.escape(expected)):
+        parse_yaml(text)
+
+
 def test_parse_json_errors_are_clean() -> None:
-    with pytest.raises(DeployError, match=re.escape("the JSON text is not valid")):
+    with pytest.raises(DeployError, match=re.escape(BAD_JSON)):
         parse_json("{")
-    with pytest.raises(DeployError, match=re.escape("the JSON text is not valid")):
+    with pytest.raises(DeployError, match=re.escape(BAD_JSON)):
         parse_json("[" * 100000)
     assert parse_json('{"a": 1}') == {"a": 1}
+    for text in ['{"a": 1, "a": 2}', '{"b": {"a": 1, "a": 2}}', "\ufeff{}"]:
+        with pytest.raises(DeployError, match=re.escape(BAD_JSON)):
+            parse_json(text)
 
 
 def exact_target(folder: Path) -> Path:
@@ -659,17 +708,89 @@ def test_deploy_and_main_report_a_missing_or_renamed_schedule(
     folder = root.parent / "deploy"
     (folder / "pl_ledger_daily.schedule.json").rename(folder / "old.schedule.json")
     assert main([str(root)]) == 1
-    assert capsys.readouterr().out == (
-        "schedule missing: no deploy/pl_ledger_daily.schedule.json\n"
-    )
+    assert capsys.readouterr().out.splitlines() == [
+        "deploy/old.schedule.json schedule file_name: item must equal the file name",
+        "deploy/pl_ledger_daily.schedule.json missing: this pipeline needs the file",
+    ]
     log = Log()
-    expected = "1 problem(s) in the schedule files"
+    expected = "2 problem(s) in the schedule files"
     with pytest.raises(DeployError, match=re.escape(expected)):
         run_deploy(log.api(), root, "PPE", GUID_TEXT, None)
     shutil.rmtree(folder)
     assert main([str(root)]) == 1
-    assert "schedule missing" in capsys.readouterr().out
+    assert "schedule.json missing:" in capsys.readouterr().out
     assert log.calls == []
+
+
+def test_a_schedule_cannot_point_at_another_pipeline(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = root.parent / "deploy"
+    shutil.copy(folder / "pl_ledger_daily.schedule.json", folder / "pl_b.schedule.json")
+    assert main([str(root)]) == 1
+    assert capsys.readouterr().out == (
+        "deploy/pl_b.schedule.json schedule file_name: item must equal the file name\n"
+    )
+
+
+def test_a_schedule_that_is_not_a_mapping_names_the_file(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root.parent / "deploy" / "b.schedule.json").write_text("[]", encoding="utf-8")
+    assert main([str(root)]) == 1
+    assert capsys.readouterr().out == (
+        "deploy/b.schedule.json schedule shape: the file must hold a mapping\n"
+    )
+
+
+def test_a_schedule_with_a_repeated_key_is_refused(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = root.parent / "deploy" / "pl_ledger_daily.schedule.json"
+    text = path.read_text(encoding="utf-8")
+    old = '"enabled": false,'
+    path.write_text(text.replace(old, old + ' "enabled": true,'), encoding="utf-8")
+    assert main([str(root)]) == 1
+    assert capsys.readouterr().out == (
+        "deploy plan failed: pl_ledger_daily.schedule.json:"
+        " the JSON text is not valid or repeats a key\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [".hidden.Notebook", ".cache", "x\npublish Notebook y.Notebook", "a\u2028b"],
+)
+def test_hidden_or_unprintable_folders_stop_plan_and_deploy(
+    root: Path, name: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root / name).mkdir()
+    expected = "hidden or unprintable folder name: "
+    with pytest.raises(DeployError, match=re.escape(expected)):
+        checked_plan(root, good(), "PPE")
+    log = Log()
+    with pytest.raises(DeployError, match=re.escape(expected)):
+        run_deploy(log.api(), root, "PPE", GUID_TEXT, None)
+    assert log.calls == []
+    assert main([str(root)]) == 1
+    out = capsys.readouterr().out
+    assert len(out.split("\n")) == 2
+    assert out.startswith(f"deploy plan failed: {expected}")
+
+
+def test_printed_problems_cannot_forge_lines(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root.parent / "deploy" / "a\nb.schedule.json").write_text("[]", encoding="utf-8")
+    assert main([str(root)]) == 1
+    assert capsys.readouterr().out.count("\n") == 1
+
+
+def test_main_refuses_extra_arguments(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main([str(WORKSPACE), "PPE", "--execute"]) == 1
+    assert capsys.readouterr().out == (
+        "deploy plan failed: use at most a folder and an environment\n"
+    )
 
 
 def test_deploy_checks_the_schedule_content(root: Path) -> None:
@@ -743,7 +864,9 @@ def test_main_checks_schedule_files_next_to_the_workspace(
     assert "schedule item: no pipeline with this name" in capsys.readouterr().out
     (tmp_path / "deploy" / "a.schedule.json").write_text("{", encoding="utf-8")
     assert main([str(tmp_path / "ws")]) == 1
-    assert "deploy plan failed: the JSON text is not valid" in capsys.readouterr().out
+    assert capsys.readouterr().out == (
+        f"deploy plan failed: a.schedule.json: {BAD_JSON}\n"
+    )
 
 
 def test_main_defaults_to_workspace_and_stdout(
