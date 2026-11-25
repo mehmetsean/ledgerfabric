@@ -14,8 +14,7 @@ def small(count: int) -> Batch:
 
 def test_count_rows():
     batches = [small(2), small(3), small(1)]
-    assert run.count_rows(batches, "merge") == 6
-    assert run.count_rows(batches, "baseline") == 2 + 5 + 6
+    assert run.count_rows(batches) == 6
 
 
 def test_file_count(tmp_path: Path):

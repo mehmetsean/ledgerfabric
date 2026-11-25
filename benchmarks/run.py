@@ -89,11 +89,8 @@ def run_method(
     return seconds
 
 
-def count_rows(batches: list[Batch], method: str) -> int:
-    sizes = [sum(len(rows) for rows in b.rows.values()) for b in batches]
-    if method == "merge":
-        return sum(sizes)
-    return sum(sum(sizes[: i + 1]) for i in range(len(sizes)))
+def count_rows(batches: list[Batch]) -> int:
+    return sum(len(rows) for b in batches for rows in b.rows.values())
 
 
 def file_count(tables: Path) -> int:
@@ -145,12 +142,14 @@ def main(argv: list[str]) -> int:
             if run > 0:
                 results[method].append(seconds)
     print(f"machine: {machine_line(spark)}")
-    print("| method | last batch s | whole sequence s | rows per s | delta files |")
+    print(
+        "| method | last batch s | whole sequence s | input rows per s | delta files |"
+    )
     print("| --- | --- | --- | --- | --- |")
     for method, runs in results.items():
         last = statistics.median(r[-1] for r in runs)
         total = statistics.median(sum(r) for r in runs)
-        rate = count_rows(batches, method) / total
+        rate = count_rows(batches) / total
         print(f"| {method} | {last:.2f} | {total:.2f} | {rate:.0f} | {files[method]} |")
     return 0
 

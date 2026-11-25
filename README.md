@@ -11,7 +11,7 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 - Nothing has run on Microsoft Fabric.
 - On this Mac (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the three notebooks run through the shim on synthetic data (seed 42, 3 months): row counts and totals are compared with sums read straight from the CSV files.
 - The notebooks have not run on Fabric. The silver and gold notebooks import the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
-- The merge against full reload equality check runs in the tests and in `python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ.
+- The merge against full reload equality check runs in the tests (3 months) and by hand with `python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ.
 
 ## Check what exists today
 
@@ -31,6 +31,9 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](docs/adr/0013-local-stack-pin.md).
 - Silver `_batch_seq` can differ between load orders when a replayed row is identical (an equal hash is a no-op), so order checks compare the table columns without it. See [docs/shim.md](docs/shim.md) for the path mapping limits.
 - The bronze file hash and period scoped gold from the spec are not built.
+- Ties: inside one batch, two rows with the same key keep the one with the higher row hash. Across two loads with the same sequence number and different hashes, the row loaded first stays (the merge condition is a strictly higher sequence). The baseline breaks ties the same way inside a batch.
+- The order test loads all 6 orders of 3 batches, not larger sets.
+- The equality check compares the final state only, not the state after each batch.
 - All data is synthetic. See [DATA.md](DATA.md).
 
 Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.

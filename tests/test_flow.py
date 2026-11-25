@@ -1,4 +1,5 @@
 import csv
+import hashlib
 import shutil
 from collections import defaultdict
 from pathlib import Path
@@ -15,6 +16,7 @@ from ledgerfabric.batches import (
     split_batches,
     write_batch_files,
 )
+from ledgerfabric.lakehouse import rows_to_frame
 from ledgerfabric.shim import run_notebook
 
 WORKSPACE = ROOT / "workspace"
@@ -154,3 +156,33 @@ def test_frames_equal_detects_a_difference(
     first = min(r["receipt_id"] for r in table(spark, lake, "silver_ar_receipts"))
     spark.sql(f"DELETE FROM delta.`{path}` WHERE receipt_id = '{first}'")
     assert not frames_equal(spark, str(lake / "Tables"), str(other), SPECS)
+
+
+def test_baseline_breaks_ties_like_the_merge(
+    spark: SparkSession, lake: Path, tmp_path: Path
+):
+    other = tmp_path / "Tables"
+    skip = shutil.ignore_patterns("silver_*", "gold_*")
+    shutil.copytree(lake / "Tables", other, ignore=skip)
+    bronze = f"{other}/bronze_ar_receipts"
+    last = max(r["_batch_seq"] for r in table(spark, lake, "bronze_ar_receipts"))
+    columns = list(SPECS["ar_receipts"].columns) + ["_batch_id", "_batch_seq"]
+    rows = []
+    for amount in ("111", "222"):
+        row = {"receipt_id": "R-TIE", "amount_cents": amount, "_batch_id": "x"}
+        rows.append({**row, "_batch_seq": str(last + 1)})
+    frame = rows_to_frame(spark, rows, columns)
+    frame = frame.withColumn("_batch_seq", frame["_batch_seq"].cast("int"))
+    frame.write.format("delta").mode("append").save(bronze)
+    full_reload(spark, str(other), SPECS, last + 1)
+    tied = spark.read.format("delta").load(f"{other}/silver_ar_receipts")
+    amounts = [r["amount_cents"] for r in tied.filter("receipt_id = 'R-TIE'").collect()]
+
+    def digest(amount: int) -> str:
+        names = SPECS["ar_receipts"].columns
+        cells = {"receipt_id": "R-TIE", "amount_cents": str(amount)}
+        text = "\x1f".join(cells.get(name, "\x00") for name in names)
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    winner = max([111, 222], key=digest)
+    assert amounts == [winner]

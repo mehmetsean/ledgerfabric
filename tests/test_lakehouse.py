@@ -1,8 +1,10 @@
+import hashlib
 import json
 import re
 from pathlib import Path
 
 import pytest
+from delta.tables import DeltaTable
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from pyspark.errors import PySparkException
@@ -316,3 +318,40 @@ def test_load_spec_missing_file(tmp_path: Path):
         SpecError, match=re.escape("cannot read spec: No such file or directory")
     ):
         load_spec(tmp_path / "none.json")
+
+
+def hash_of(key: str, value: str) -> str:
+    return hashlib.sha256(f"{key}\x1f{value}".encode()).hexdigest()
+
+
+def test_tie_inside_a_batch_keeps_the_higher_hash(spark: SparkSession, tmp_path: Path):
+    tables = str(tmp_path / "Tables")
+    counts = merge(spark, tables, [("a", "1"), ("a", "2")], 1)
+    assert counts == MergeCounts(1, 1, 0, 0)
+    winner = max(["1", "2"], key=lambda v: hash_of("a", v))
+    assert silver(spark, tables) == {"a": (int(winner), 1)}
+
+
+def test_tie_across_batches_keeps_the_first_row(spark: SparkSession, tmp_path: Path):
+    tables = str(tmp_path / "Tables")
+    merge(spark, tables, [("a", "1")], 3)
+    counts = merge(spark, tables, [("a", "2")], 3)
+    assert counts == MergeCounts(1, 0, 0, 1)
+    assert silver(spark, tables) == {"a": (1, 3)}
+
+
+def version(spark: SparkSession, tables: str) -> int:
+    frame = DeltaTable.forPath(spark, f"{tables}/silver_t").history(1)
+    return int(frame.collect()[0]["version"])
+
+
+def test_versions_around_unchanged_and_empty_merges(
+    spark: SparkSession, tmp_path: Path
+):
+    tables = str(tmp_path / "Tables")
+    merge(spark, tables, [("a", "1")], 1)
+    start = version(spark, tables)
+    assert merge(spark, tables, [], 2) == MergeCounts(0, 0, 0, 0)
+    assert version(spark, tables) == start
+    assert merge(spark, tables, [("a", "1")], 2) == MergeCounts(1, 0, 0, 1)
+    assert silver(spark, tables) == {"a": (1, 1)}

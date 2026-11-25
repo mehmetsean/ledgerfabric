@@ -1,7 +1,7 @@
 from pyspark.sql import SparkSession, Window
 from pyspark.sql import functions as F
 
-from ledgerfabric.lakehouse import TableSpec, build_gold
+from ledgerfabric.lakehouse import ROW_HASH, TableSpec, add_hash, build_gold
 
 
 def full_reload(
@@ -13,7 +13,10 @@ def full_reload(
         for column, dtype in spec.columns.items():
             if dtype != "string":
                 frame = frame.withColumn(column, F.col(column).cast(dtype))
-        order = Window.partitionBy(spec.key).orderBy(F.col("_batch_seq").desc())
+        frame = add_hash(frame, spec)
+        order = Window.partitionBy(spec.key).orderBy(
+            F.col("_batch_seq").desc(), F.col(ROW_HASH).desc()
+        )
         frame = frame.withColumn("_rank", F.row_number().over(order))
         frame = frame.filter("_rank = 1").select(*spec.columns)
         frame.write.format("delta").mode("overwrite").save(f"{tables}/silver_{name}")

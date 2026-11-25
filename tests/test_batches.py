@@ -166,6 +166,11 @@ def test_empty_source_gives_no_batches(tmp_path: Path):
         ),
         (
             "ar_invoices",
+            "invoice_id,invoice_date\nA1,../../x\n",
+            "ar_invoices.csv line 2 is missing a value",
+        ),
+        (
+            "ar_invoices",
             "invoice_id,invoice_date\nA1,2025\n",
             "ar_invoices.csv line 2 is missing a value",
         ),

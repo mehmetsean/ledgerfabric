@@ -1,6 +1,7 @@
 import csv
 import json
 import random
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ KEYS = {
     "ap_invoices": "invoice_id",
     "ap_payments": "payment_id",
 }
+DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 AMEND_SUFFIX = " (amended)"
 
 Row = dict[str, str]
@@ -53,7 +55,7 @@ def read_csv(path: Path, table: str) -> tuple[list[str], list[Row]]:
             raise BatchError(f"{path.name} has no column {needed}")
     for number, row in enumerate(rows, start=2):
         values = [row[KEYS[table]], row[TABLE_DATES[table]]]
-        if None in row.values() or not all(values) or len(values[1]) < 7:
+        if None in row.values() or not all(values) or not DATE.fullmatch(values[1]):
             raise BatchError(f"{path.name} line {number} is missing a value")
     return columns, rows
 

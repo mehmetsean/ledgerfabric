@@ -67,16 +67,15 @@ def test_property_replay_changes_nothing(
     assert snapshot(spark, tables) == reference
 
 
-@settings(max_examples=EXAMPLES, deadline=None, derandomize=True)
-@given(order=st.permutations(range(COUNT)))
-def test_property_order_does_not_matter(
+@pytest.mark.parametrize("order", list(itertools.permutations(range(COUNT))))
+def test_order_does_not_matter(
     spark: SparkSession,
     batches: list[Batch],
     reference: dict[str, list[tuple[object, ...]]],
     folders: itertools.count,
     tmp_path_factory: pytest.TempPathFactory,
-    order: list[int],
+    order: tuple[int, ...],
 ):
     tables = fresh(tmp_path_factory, next(folders) + 1)
-    load_all(spark, tables, batches, order)
+    load_all(spark, tables, batches, list(order))
     assert snapshot(spark, tables) == reference
