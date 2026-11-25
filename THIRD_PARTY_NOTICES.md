@@ -1,11 +1,13 @@
 # Third-party notices
 
-Runtime dependencies: pyspark (pinned 4.1.0), delta-spark (pinned 4.1.0), sqlglot (pinned 30.35.0) and duckdb (pinned 2.0.1). Dev tools: pytest, pytest-cov, hypothesis, ruff, mypy. The build tool hatchling (1.33.0) builds the package. Each keeps its own license. Licenses as listed in the installed package metadata (check: `python scripts/list_licenses.py`):
+Runtime dependencies: pyspark (pinned 4.1.0), delta-spark (pinned 4.1.0), sqlglot (pinned 30.35.0), duckdb (pinned 2.0.1) and pyyaml (pinned 6.0.4). The optional extra `deploy` and the dev tools add fabric-cicd (pinned 1.4.0), which `ledgerfabric.deploy` imports only inside one function. Dev tools: pytest, pytest-cov, hypothesis, ruff, mypy. The build tool hatchling (1.33.0) builds the package. Each keeps its own license. Licenses as listed in the installed package metadata (check: `python scripts/list_licenses.py`):
 
 - pyspark 4.1.0: Apache-2.0
 - delta-spark 4.1.0: Apache-2.0
 - sqlglot 30.35.0: MIT
 - duckdb 2.0.1: MIT License (classifier)
+- pyyaml: MIT
+- fabric-cicd: MIT
 - pytest: MIT
 - pytest-cov: MIT
 - hypothesis: MPL-2.0

@@ -15,10 +15,13 @@ dependencies = [
     "delta-spark==4.1.0",
     "sqlglot==30.35.0",
     "duckdb==2.0.1",
+    "pyyaml==6.0.4",
 ]
 
 [project.optional-dependencies]
+deploy = ["fabric-cicd==1.4.0"]
 dev = [
+    "fabric-cicd==1.4.0",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
     "hypothesis==6.170.17",
@@ -55,7 +58,7 @@ mypy_path = ["benchmarks", "scripts"]
 files = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["delta", "delta.*", "synthbiz", "synthbiz.*"]
+module = ["delta", "delta.*", "synthbiz", "synthbiz.*", "yaml"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

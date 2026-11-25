@@ -5,6 +5,8 @@ NAMES = [
     "delta-spark",
     "sqlglot",
     "duckdb",
+    "pyyaml",
+    "fabric-cicd",
     "pytest",
     "pytest-cov",
     "hypothesis",
