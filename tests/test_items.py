@@ -8,6 +8,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from item_tools import FILES, platform, write_item, write_platform
+from ledgerfabric import items
 from ledgerfabric.items import (
     ITEM_TYPES,
     MAX_FILE_BYTES,
@@ -170,7 +171,13 @@ def test_platform_field_errors(tmp_path: Path, data: object, text: str):
 
 @pytest.mark.parametrize(
     "logical_id",
-    ["", "not-a-guid", "1234", str(uuid.uuid4()) + "0", "{" + str(uuid.uuid4()) + "}"],
+    [
+        "",
+        "not-a-guid",
+        "1234",
+        "36bb920e-683c-4d9a-9941-ce8290b5a66f0",
+        "{36bb920e-683c-4d9a-9941-ce8290b5a66f}",
+    ],
 )
 def test_bad_logical_id(tmp_path: Path, logical_id: str):
     write_item(tmp_path, "a", "Lakehouse", logical_id)
@@ -422,3 +429,14 @@ def test_property_duplicate_logical_id_is_reported(
         f"{second[0]}.{second[1]}/.platform",
     }
     assert found == expected
+
+
+def test_unreadable_child_is_reported(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    write_item(tmp_path, "a", "Lakehouse", str(uuid.uuid4()))
+    real = items.look
+    monkeypatch.setattr(
+        items, "look", lambda path: None if path.name == "a.Lakehouse" else real(path)
+    )
+    assert ("a.Lakehouse", "unreadable") in [
+        (p.path, p.rule) for p in check_workspace(tmp_path)
+    ]

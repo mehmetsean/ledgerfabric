@@ -28,7 +28,7 @@ def test_adr_paths_in_docs_exist():
         assert (ROOT / path).is_file(), path
 
 
-def test_every_workflow_job_uses_the_local_runner():
+def test_every_workflow_job_uses_the_runner_switch():
     text = read(".github/workflows/ci.yml").split("\njobs:\n", 1)[1]
     jobs = re.findall(r"^  (\w+):\n", text, re.MULTILINE)
     runners = re.findall(r"^    runs-on: (.*)$", text, re.MULTILINE)
