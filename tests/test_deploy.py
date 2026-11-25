@@ -1,0 +1,668 @@
+import copy
+import inspect
+import json
+import re
+import runpy
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from ledgerfabric import deploy
+from ledgerfabric.deploy import (
+    Api,
+    DeployError,
+    check_parameters,
+    check_schedule,
+    checked_plan,
+    load_file,
+    main,
+    parse_json,
+    parse_yaml,
+    plan_lines,
+    real_api,
+    replace_text,
+)
+from ledgerfabric.deploy import (
+    deploy as run_deploy,
+)
+from ledgerfabric.items import GUID, Problem, check_workspace
+
+ROOT = Path(__file__).resolve().parent.parent
+WORKSPACE = ROOT / "workspace"
+SCHEDULE = ROOT / "deploy" / "pl_ledger_daily.schedule.json"
+ZERO = "00000000-0000-0000-0000-000000000000"
+GUID_TEXT = "5b2f0c9e-3a41-4d7b-9c1e-6f8a2d4b7e10"
+PIPE = "pl_ledger_daily.DataPipeline"
+KEY = "$.properties.parameters.environment.defaultValue"
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    target = tmp_path / "ws"
+    shutil.copytree(WORKSPACE, target)
+    return target
+
+
+def good() -> dict[str, Any]:
+    data = load_file(WORKSPACE / "parameter.yml", parse_yaml)
+    assert isinstance(data, dict)
+    return data
+
+
+def found(problems: list[Problem]) -> list[tuple[str, str]]:
+    return [(p.path, p.rule) for p in problems]
+
+
+def test_shipped_parameter_file_is_clean_and_has_both_sections() -> None:
+    data = good()
+    assert list(data) == ["find_replace", "key_value_replace"]
+    assert len(data["find_replace"]) == 1
+    assert len(data["key_value_replace"]) == 1
+    assert check_parameters(data, WORKSPACE) == []
+
+
+def test_shipped_parameter_file_holds_no_real_id_or_secret() -> None:
+    text = (WORKSPACE / "parameter.yml").read_text(encoding="utf-8")
+    assert re.findall(GUID.pattern, text) == [ZERO]
+    assert deploy.SECRET_WORDS.search(text) is None
+
+
+def test_workspace_checker_accepts_the_parameter_file() -> None:
+    assert check_workspace(WORKSPACE) == []
+
+
+def test_not_a_mapping_and_unknown_section(root: Path) -> None:
+    assert found(check_parameters([], root)) == [("parameter.yml", "shape")]
+    assert found(check_parameters(None, root)) == [("parameter.yml", "shape")]
+    data = good()
+    data["spark_pool"] = []
+    assert found(check_parameters(data, root)) == [("parameter.yml", "section")]
+
+
+def test_section_and_entry_must_have_the_right_type(root: Path) -> None:
+    data = good()
+    data["find_replace"] = {}
+    assert found(check_parameters(data, root)) == [("find_replace", "section_type")]
+    data = good()
+    data["find_replace"] = ["text"]
+    assert found(check_parameters(data, root)) == [("find_replace[0]", "entry_type")]
+
+
+def test_missing_and_unknown_keys(root: Path) -> None:
+    data = good()
+    del data["find_replace"][0]["find_value"]
+    del data["find_replace"][0]["item_name"]
+    assert check_parameters(data, root) == [
+        Problem("find_replace[0]", "missing_key", "missing find_value"),
+        Problem("find_replace[0]", "missing_key", "missing item_name"),
+    ]
+    data = good()
+    data["key_value_replace"][0]["find_value"] = "x"
+    assert check_parameters(data, root) == [
+        Problem("key_value_replace[0]", "unknown_key", "unknown key find_value")
+    ]
+    data = good()
+    data["key_value_replace"][0][5] = "x"
+    assert found(check_parameters(data, root)) == [
+        ("key_value_replace[0]", "unknown_key")
+    ]
+
+
+def test_find_text_must_be_text(root: Path) -> None:
+    for bad in ["", "  ", 7, None]:
+        data = good()
+        data["find_replace"][0]["find_value"] = bad
+        assert found(check_parameters(data, root)) == [("find_replace[0]", "text")]
+
+
+def test_regex_flag(root: Path) -> None:
+    data = good()
+    data["find_replace"][0]["is_regex"] = "false"
+    assert check_parameters(data, root) == []
+    data["find_replace"][0]["is_regex"] = False
+    assert check_parameters(data, root) == []
+    data["find_replace"][0]["is_regex"] = "true"
+    assert found(check_parameters(data, root)) == [("find_replace[0]", "regex")]
+
+
+def test_replace_value_environments(root: Path) -> None:
+    data = good()
+    data["find_replace"][0]["replace_value"] = "x"
+    assert found(check_parameters(data, root)) == [("find_replace[0]", "replace_type")]
+    data = good()
+    del data["find_replace"][0]["replace_value"]["PROD"]
+    assert check_parameters(data, root) == [
+        Problem("find_replace[0]", "environment", "missing PROD")
+    ]
+    data = good()
+    data["find_replace"][0]["replace_value"]["DEV"] = "x"
+    assert check_parameters(data, root) == [
+        Problem("find_replace[0]", "environment", "unknown environment DEV")
+    ]
+    data = good()
+    data["find_replace"][0]["replace_value"][3] = "x"
+    assert check_parameters(data, root) == [
+        Problem("find_replace[0]", "environment", "unknown environment 3")
+    ]
+
+
+def test_replace_values_must_be_text_without_ids_or_secrets(root: Path) -> None:
+    cases = [
+        (7, "value_type"),
+        ("  ", "value_type"),
+        (GUID_TEXT, "real_id"),
+        (GUID_TEXT.upper(), "real_id"),
+        ("my Password", "secret_word"),
+        ("a-token-1", "secret_word"),
+        ("client_secret", "secret_word"),
+    ]
+    for value, rule in cases:
+        data = good()
+        data["find_replace"][0]["replace_value"]["PPE"] = value
+        assert found(check_parameters(data, root)) == [("find_replace[0]", rule)], value
+    data = good()
+    data["find_replace"][0]["replace_value"]["PPE"] = ZERO
+    assert check_parameters(data, root) == []
+    data["find_replace"][0]["replace_value"]["PPE"] = "ppe " + GUID_TEXT[:8]
+    assert check_parameters(data, root) == []
+
+
+def test_item_type_and_name_must_exist(root: Path) -> None:
+    for bad in ["Report", None, 3]:
+        data = good()
+        data["find_replace"][0]["item_type"] = bad
+        assert found(check_parameters(data, root)) == [("find_replace[0]", "item_type")]
+    for bad in ["nope", "../x", "a/b", "a\\b", ".hidden", None, 3, "pl_ledger_daily "]:
+        data = good()
+        data["find_replace"][0]["item_name"] = bad
+        assert found(check_parameters(data, root)) == [("find_replace[0]", "item_name")]
+    data = good()
+    data["find_replace"][0]["item_type"] = "Notebook"
+    assert found(check_parameters(data, root)) == [("find_replace[0]", "item_name")]
+
+
+def test_item_name_must_not_be_a_link(root: Path, tmp_path: Path) -> None:
+    other = tmp_path / "other.DataPipeline"
+    shutil.copytree(root / PIPE, other)
+    shutil.rmtree(root / PIPE)
+    (root / PIPE).symlink_to(other, target_is_directory=True)
+    assert found(check_parameters(good(), root)) == [
+        ("find_replace[0]", "item_name"),
+        ("key_value_replace[0]", "item_name"),
+    ]
+
+
+def test_search_text_must_be_in_the_item(root: Path) -> None:
+    data = good()
+    data["find_replace"][0]["find_value"] = "text that is in no file"
+    assert found(check_parameters(data, root)) == [("find_replace[0]", "not_found")]
+    data = good()
+    data["find_replace"][0]["item_name"] = "nb_gold_build"
+    data["find_replace"][0]["item_type"] = "Notebook"
+    assert found(check_parameters(data, root)) == [("find_replace[0]", "not_found")]
+
+
+def test_find_key_form_and_presence(root: Path) -> None:
+    for bad in ["properties.x", "$", "$..a", "$.a[0]", "$.a b", "$.1a", "$.a."]:
+        data = good()
+        data["key_value_replace"][0]["find_key"] = bad
+        assert found(check_parameters(data, root)) == [
+            ("key_value_replace[0]", "key_form")
+        ], bad
+    for bad in [
+        "$.properties.nope",
+        "$.properties.parameters.environment.defaultValue.x",
+    ]:
+        data = good()
+        data["key_value_replace"][0]["find_key"] = bad
+        assert found(check_parameters(data, root)) == [
+            ("key_value_replace[0]", "not_found")
+        ], bad
+
+
+def test_find_key_skips_files_that_are_not_json(root: Path) -> None:
+    (root / PIPE / "a_notes.json").write_text("{not json", encoding="utf-8")
+    assert check_parameters(good(), root) == []
+
+
+def test_problem_text_is_exact(root: Path) -> None:
+    data = good()
+    data["find_replace"][0]["replace_value"]["PPE"] = GUID_TEXT
+    assert check_parameters(data, root) == [
+        Problem("find_replace[0]", "real_id", "replacement looks like an id")
+    ]
+    data["find_replace"][0]["replace_value"]["PPE"] = "token"
+    assert check_parameters(data, root) == [
+        Problem("find_replace[0]", "secret_word", "replacement looks secret")
+    ]
+
+
+def test_two_problems_are_both_reported_and_sorted(root: Path) -> None:
+    data = good()
+    data["key_value_replace"][0]["replace_value"]["PPE"] = 1
+    data["find_replace"][0]["replace_value"]["PROD"] = 2
+    assert found(check_parameters(data, root)) == [
+        ("find_replace[0]", "value_type"),
+        ("key_value_replace[0]", "value_type"),
+    ]
+
+
+def test_second_entry_is_numbered_and_checked(root: Path) -> None:
+    data = good()
+    data["find_replace"].append(copy.deepcopy(data["find_replace"][0]))
+    data["find_replace"][1]["find_value"] = ""
+    assert found(check_parameters(data, root)) == [("find_replace[1]", "text")]
+
+
+def test_replace_text_hand_examples() -> None:
+    assert replace_text("a-b-a", "a", "x") == "x-b-x"
+    assert replace_text("none", "a", "x") == "none"
+    assert replace_text("", "a", "x") == ""
+    assert replace_text("aaa", "a", "aa") == "aaaaaa"
+    assert replace_text("aaa", "a", "aa") != replace_text(
+        replace_text("aaa", "a", "aa"), "a", "aa"
+    )
+
+
+def test_replace_text_can_run_twice_when_the_result_forms_the_search_text() -> None:
+    once = replace_text("aab", "ab", "b")
+    assert once == "ab"
+    assert replace_text(once, "ab", "b") == "b"
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    text=st.text(alphabet="ab-0 ", max_size=40),
+    find=st.text(alphabet="ab-", min_size=1, max_size=4),
+    replace=st.text(alphabet="xyz.$", max_size=4),
+)
+def test_property_6_preview_is_idempotent_without_shared_characters(
+    text: str, find: str, replace: str
+) -> None:
+    once = replace_text(text, find, replace)
+    assert replace_text(once, find, replace) == once
+    assert find not in once
+
+
+@settings(max_examples=60, deadline=None)
+@given(text=st.text(alphabet="ab-0 ", max_size=40))
+def test_property_6_with_the_shipped_pair(text: str) -> None:
+    once = replace_text(text + ZERO, ZERO, "$workspace.$id")
+    assert once.endswith("$workspace.$id")
+    assert replace_text(once, ZERO, "$workspace.$id") == once
+
+
+def test_parse_yaml_errors_are_clean() -> None:
+    with pytest.raises(DeployError, match=re.escape("the YAML text is not valid")):
+        parse_yaml("a: [1")
+    with pytest.raises(
+        DeployError, match=re.escape("duplicate key a in the YAML text")
+    ):
+        parse_yaml("a: 1\nb: 2\na: 3\n")
+    with pytest.raises(
+        DeployError, match=re.escape("duplicate key a in the YAML text")
+    ):
+        parse_yaml("top:\n  a: 1\n  a: 2\n")
+    with pytest.raises(
+        DeployError, match=re.escape("the YAML text is too deep or has a bad key")
+    ):
+        parse_yaml("? [1]\n: 2\n")
+    with pytest.raises(
+        DeployError, match=re.escape("the YAML text is too deep or has a bad key")
+    ):
+        parse_yaml("[" * 5000)
+    assert parse_yaml("") is None
+    assert parse_yaml("a: 1\nb: 2\n") == {"a": 1, "b": 2}
+
+
+@settings(max_examples=80, deadline=None)
+@given(text=st.text(max_size=60))
+def test_parse_yaml_never_raises_anything_else(text: str) -> None:
+    try:
+        parse_yaml(text)
+    except DeployError:
+        pass
+
+
+def test_parse_json_errors_are_clean() -> None:
+    with pytest.raises(DeployError, match=re.escape("the JSON text is not valid")):
+        parse_json("{")
+    with pytest.raises(DeployError, match=re.escape("the JSON text is not valid")):
+        parse_json("[" * 100000)
+    assert parse_json('{"a": 1}') == {"a": 1}
+
+
+def exact_target(folder: Path) -> Path:
+    target = folder / "target.yml"
+    target.write_text("a: 1\n", encoding="utf-8")
+    return target
+
+
+def test_load_file_errors_are_clean(tmp_path: Path) -> None:
+    expected = "cannot read {} as small UTF-8 text"
+    with pytest.raises(DeployError, match=re.escape(expected.format("none.yml"))):
+        load_file(tmp_path / "none.yml", parse_yaml)
+    bad = tmp_path / "bad.yml"
+    bad.write_bytes(b"\xff\xfe\x00")
+    with pytest.raises(DeployError, match=re.escape(expected.format("bad.yml"))):
+        load_file(bad, parse_yaml)
+    big = tmp_path / "big.yml"
+    big.write_text("a: " + "x" * deploy.MAX_FILE_BYTES, encoding="utf-8")
+    with pytest.raises(DeployError, match=re.escape(expected.format("big.yml"))):
+        load_file(big, parse_yaml)
+    over = tmp_path / "over.yml"
+    over.write_text("a: " + "x" * (deploy.MAX_FILE_BYTES - 2), encoding="utf-8")
+    with pytest.raises(DeployError, match=re.escape(expected.format("over.yml"))):
+        load_file(over, parse_yaml)
+    link = tmp_path / "link.yml"
+    link.symlink_to(exact_target(tmp_path))
+    with pytest.raises(DeployError, match=re.escape(expected.format("link.yml"))):
+        load_file(link, parse_yaml)
+    folder = tmp_path / "dir.yml"
+    folder.mkdir()
+    with pytest.raises(DeployError, match=re.escape(expected.format("dir.yml"))):
+        load_file(folder, parse_yaml)
+    exact = tmp_path / "exact.yml"
+    exact.write_text("a: " + "x" * (deploy.MAX_FILE_BYTES - 3), encoding="utf-8")
+    assert load_file(exact, parse_yaml) == {"a": "x" * (deploy.MAX_FILE_BYTES - 3)}
+
+
+def test_plan_lines_for_both_environments_match_hand_derived_text() -> None:
+    zero_hits = (
+        (WORKSPACE / PIPE / "pipeline-content.json")
+        .read_text(encoding="utf-8")
+        .count(ZERO)
+    )
+    assert zero_hits == 4
+    for env in ["PPE", "PROD"]:
+        assert checked_plan(WORKSPACE, good(), env) == [
+            f"environment {env}",
+            "publish Lakehouse ledger",
+            "publish Notebook nb_bronze_load",
+            "publish Notebook nb_gold_build",
+            "publish Notebook nb_silver_merge",
+            "publish DataPipeline pl_ledger_daily",
+            "publish Warehouse wh_ledger",
+            f"replace in {PIPE}: 4 hit(s) of {ZERO} with $workspace.$id",
+            f"set in {PIPE}: {KEY} from DEV to {env}",
+            "unpublish orphans: needs a live workspace, not run",
+            "not run: nothing is sent to Fabric",
+        ]
+
+
+def test_plan_counts_hits_in_the_files(root: Path) -> None:
+    (root / PIPE / "extra.txt").write_text(ZERO, encoding="utf-8")
+    assert f"{PIPE}: 5 hit(s)" in "\n".join(checked_plan(root, good(), "PPE"))
+
+
+def test_plan_uses_the_value_of_the_chosen_environment(root: Path) -> None:
+    data = good()
+    data["key_value_replace"][0]["replace_value"]["PROD"] = "LIVE"
+    assert checked_plan(root, data, "PROD")[-3].endswith("from DEV to LIVE")
+    assert checked_plan(root, data, "PPE")[-3].endswith("from DEV to PPE")
+
+
+def test_plan_ignores_non_item_folders_and_files(root: Path) -> None:
+    (root / "notes.txt").write_text("x", encoding="utf-8")
+    (root / "folder.Report").mkdir()
+    (root / "plain").mkdir()
+    assert len(checked_plan(root, good(), "PPE")) == 11
+
+
+def test_plan_refuses_bad_input(root: Path) -> None:
+    with pytest.raises(
+        DeployError, match=re.escape("environment must be one of PPE, PROD")
+    ):
+        checked_plan(root, good(), "DEV")
+    data = good()
+    data["find_replace"][0]["find_value"] = ""
+    with pytest.raises(DeployError, match=re.escape("1 problem(s) in parameter.yml")):
+        checked_plan(root, data, "PPE")
+    with pytest.raises(DeployError, match=re.escape("1 problem(s) in parameter.yml")):
+        checked_plan(root, [], "PPE")
+
+
+def test_plan_lines_refuse_an_entry_without_an_item(root: Path) -> None:
+    data = good()
+    data["find_replace"][0]["item_name"] = "nope"
+    with pytest.raises(
+        DeployError, match=re.escape("a parameter entry points to a missing item")
+    ):
+        plan_lines(root, data, "PPE")
+
+
+def test_check_schedule_accepts_the_shipped_file() -> None:
+    data = load_file(SCHEDULE, parse_json)
+    assert data["enabled"] is False
+    assert check_schedule(data, WORKSPACE) == []
+
+
+def schedule() -> dict[str, Any]:
+    data = load_file(SCHEDULE, parse_json)
+    assert isinstance(data, dict)
+    return data
+
+
+def test_check_schedule_rules() -> None:
+    cases: list[tuple[str, Any, str, str]] = [
+        ("item", "nope", "schedule", "item"),
+        ("item", 4, "schedule", "item"),
+        ("jobType", "Notebook", "schedule", "job_type"),
+        ("enabled", "yes", "schedule", "enabled"),
+        ("enabled", 1, "schedule", "enabled"),
+        ("extra", 1, "schedule", "unknown_key"),
+        ("configuration", [], "configuration", "shape"),
+    ]
+    for key, value, path, rule in cases:
+        data = schedule()
+        data[key] = value
+        assert found(check_schedule(data, WORKSPACE)) == [(path, rule)], key
+    assert found(check_schedule([], WORKSPACE)) == [("schedule", "shape")]
+
+
+def test_check_schedule_configuration_rules() -> None:
+    cases: list[tuple[str, Any, str]] = [
+        ("type", "Weekly", "type"),
+        ("localTimeZoneId", "", "zone"),
+        ("localTimeZoneId", 5, "zone"),
+        ("startDateTime", "2028-01-01T00:00:00", "window"),
+        ("startDateTime", "2027-12-31T00:00:00", "window"),
+        ("startDateTime", "soon", "window"),
+        ("endDateTime", 5, "window"),
+        ("times", [], "times"),
+        ("times", "06:00", "times"),
+        ("times", [6], "times"),
+        ("times", ["6:00"], "times"),
+        ("times", ["24:00"], "times"),
+        ("times", ["06:60"], "times"),
+        ("extra", 1, "unknown_key"),
+    ]
+    for key, value, rule in cases:
+        data = schedule()
+        data["configuration"][key] = value
+        assert found(check_schedule(data, WORKSPACE)) == [("configuration", rule)], key
+    data = schedule()
+    data["configuration"]["times"] = ["00:00", "23:59"]
+    assert check_schedule(data, WORKSPACE) == []
+
+
+class Log:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, Any]] = []
+
+    def api(self) -> Api:
+        def workspace(**kwargs: Any) -> str:
+            self.calls.append(("workspace", kwargs))
+            return "space"
+
+        def publish(space: Any) -> None:
+            self.calls.append(("publish", space))
+
+        def unpublish(space: Any) -> None:
+            self.calls.append(("unpublish", space))
+
+        return Api(workspace, publish, unpublish)
+
+
+def test_deploy_publishes_with_the_expected_arguments() -> None:
+    log = Log()
+    run_deploy(log.api(), WORKSPACE, "PPE", GUID_TEXT, "credential")
+    assert log.calls == [
+        (
+            "workspace",
+            {
+                "repository_directory": str(WORKSPACE),
+                "item_type_in_scope": [
+                    "DataPipeline",
+                    "Lakehouse",
+                    "Notebook",
+                    "Warehouse",
+                ],
+                "environment": "PPE",
+                "workspace_id": GUID_TEXT,
+                "token_credential": "credential",
+            },
+        ),
+        ("publish", "space"),
+    ]
+
+
+def test_deploy_removes_orphans_only_when_asked_and_after_publish() -> None:
+    log = Log()
+    run_deploy(log.api(), WORKSPACE, "PROD", GUID_TEXT, None, remove_orphans=True)
+    assert [name for name, _ in log.calls] == ["workspace", "publish", "unpublish"]
+    assert log.calls[0][1]["environment"] == "PROD"
+    assert log.calls[2] == ("unpublish", "space")
+
+
+def test_deploy_stops_before_any_call_on_bad_input(root: Path) -> None:
+    log = Log()
+    with pytest.raises(DeployError, match=re.escape("environment must be one of")):
+        run_deploy(log.api(), root, "DEV", GUID_TEXT, None)
+    with pytest.raises(DeployError, match=re.escape("workspace_id is not a GUID")):
+        run_deploy(log.api(), root, "PPE", "my-workspace", None)
+    with pytest.raises(DeployError, match=re.escape("workspace_id is not a GUID")):
+        run_deploy(log.api(), root, "PPE", GUID_TEXT + "x", None)
+    (root / "parameter.yml").write_text("find_replace: 5\n", encoding="utf-8")
+    with pytest.raises(DeployError, match=re.escape("1 problem(s) in parameter.yml")):
+        run_deploy(log.api(), root, "PPE", GUID_TEXT, None)
+    (root / "parameter.yml").unlink()
+    with pytest.raises(
+        DeployError, match=re.escape("cannot read parameter.yml as small UTF-8 text")
+    ):
+        run_deploy(log.api(), root, "PPE", GUID_TEXT, None)
+    assert log.calls == []
+
+
+def test_deploy_stops_on_item_folder_problems(root: Path) -> None:
+    (root / "nb_gold_build.Notebook" / ".platform").unlink()
+    log = Log()
+    with pytest.raises(
+        DeployError, match=re.escape("1 problem(s) in the item folders")
+    ):
+        run_deploy(log.api(), root, "PPE", GUID_TEXT, None)
+    assert log.calls == []
+
+
+def test_real_api_matches_the_wrapper_calls() -> None:
+    import fabric_cicd
+
+    api = real_api()
+    assert api.workspace is fabric_cicd.FabricWorkspace
+    assert api.publish is fabric_cicd.publish_all_items
+    assert api.unpublish is fabric_cicd.unpublish_all_orphan_items
+    names = set(inspect.signature(api.workspace).parameters)
+    used = {
+        "repository_directory",
+        "item_type_in_scope",
+        "environment",
+        "workspace_id",
+        "token_credential",
+    }
+    assert used <= names
+    assert len(inspect.signature(api.publish).parameters) >= 1
+    assert len(inspect.signature(api.unpublish).parameters) >= 1
+
+
+def test_main_prints_the_plan_for_both_environments(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert main([str(WORKSPACE)]) == 0
+    text = capsys.readouterr().out
+    assert text.count("environment PPE") == 1
+    assert text.count("environment PROD") == 1
+    assert text.index("environment PPE") < text.index("environment PROD")
+    assert text.count("not run: nothing is sent to Fabric") == 2
+    assert main([str(WORKSPACE), "PROD"]) == 0
+    only = capsys.readouterr().out
+    assert "environment PPE" not in only
+    assert "from DEV to PROD" in only
+
+
+def test_main_reports_problems_and_errors(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root / "parameter.yml").write_text(
+        "find_replace:\n  - find_value: x\n", encoding="utf-8"
+    )
+    assert main([str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "find_replace[0] missing_key: missing replace_value" in out
+    assert main([str(root / "none")]) == 1
+    assert "deploy plan failed: cannot read parameter.yml" in capsys.readouterr().out
+    assert main([str(WORKSPACE), "DEV"]) == 1
+    assert "deploy plan failed: environment must be one of" in capsys.readouterr().out
+
+
+def test_main_checks_schedule_files_next_to_the_workspace(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shutil.copytree(WORKSPACE, tmp_path / "ws")
+    (tmp_path / "deploy").mkdir()
+    (tmp_path / "deploy" / "a.schedule.json").write_text(
+        json.dumps({"item": "nope"}), encoding="utf-8"
+    )
+    assert main([str(tmp_path / "ws")]) == 1
+    assert "schedule item: no pipeline with this name" in capsys.readouterr().out
+    (tmp_path / "deploy" / "a.schedule.json").write_text("{", encoding="utf-8")
+    assert main([str(tmp_path / "ws")]) == 1
+    assert "deploy plan failed: the JSON text is not valid" in capsys.readouterr().out
+
+
+def test_main_defaults_to_workspace_and_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(ROOT)
+    assert main([]) == 0
+    assert "environment PPE" in capsys.readouterr().out
+    monkeypatch.setattr(sys, "argv", ["deploy", "workspace", "PPE"])
+    assert main() == 0
+    assert "environment PROD" not in capsys.readouterr().out
+
+
+def test_module_runs_as_a_script(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["deploy", str(WORKSPACE), "PROD"])
+    with pytest.raises(SystemExit) as stop:
+        runpy.run_path(deploy.__file__, run_name="__main__")
+    assert stop.value.code == 0
+    assert "environment PROD" in capsys.readouterr().out
+
+
+def test_plan_skips_folders_and_binary_files_inside_an_item(root: Path) -> None:
+    (root / PIPE / "sub").mkdir()
+    (root / PIPE / "blob.bin").write_bytes(b"\xff" + ZERO.encode())
+    assert f"{PIPE}: 4 hit(s)" in "\n".join(checked_plan(root, good(), "PPE"))
+
+
+def test_hidden_item_folders_are_refused(root: Path) -> None:
+    shutil.copytree(root / PIPE, root / ".hidden.DataPipeline")
+    data = good()
+    data["find_replace"][0]["item_name"] = ".hidden"
+    assert found(check_parameters(data, root)) == [("find_replace[0]", "item_name")]
