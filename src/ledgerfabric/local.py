@@ -63,7 +63,8 @@ def make_runner(workspace: Path, root: Path, spark: SparkSession) -> Runner:
         try:
             run_notebook(folder, root, spark, params)
         except Exception as error:
-            text = str(error).replace(str(root), "<lake>")
+            text = str(error).replace(f"file:{root}", "<lake>")
+            text = text.replace(str(root), "<lake>")
             raise PipelineError(text) from error
         prefix = LAYERS.get(folder.name.removesuffix(".Notebook"))
         if prefix is None:

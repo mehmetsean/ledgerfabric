@@ -211,6 +211,7 @@ def test_planted_failure_takes_the_failure_branch(
     assert branch.message == "Step nb_bronze_load failed for batch batch_999_2099-12"
     assert "<lake>/Files/batches/batch_999_2099-12" in run.records[0].message
     assert str(tmp_path) not in run.records[0].message
+    assert "file:" not in run.records[0].message
     assert run.exit_code == 1
 
 

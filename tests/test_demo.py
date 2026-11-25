@@ -61,79 +61,75 @@ def test_count_arg_accepts_the_limits() -> None:
     assert [parse("1"), parse("3")] == [1, 3]
 
 
-def test_missing_parent_folder(tmp_path: Path) -> None:
-    with pytest.raises(
-        ValueError, match=re.escape(f"folder {tmp_path / 'none'} does not exist")
-    ):
-        check_target(tmp_path / "none" / "p.html")
+@pytest.fixture
+def here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
 
 
-def test_link_target_is_refused(tmp_path: Path) -> None:
-    real = tmp_path / "real.html"
-    real.write_text("keep", encoding="utf-8")
-    link = tmp_path / "link.html"
-    link.symlink_to(real)
-    with pytest.raises(ValueError, match=re.escape(f"{link} is a link")):
-        write_page(link, "new")
-    assert real.read_text(encoding="utf-8") == "keep"
+def test_missing_parent_folder(here: Path) -> None:
+    with pytest.raises(ValueError, match=re.escape("folder none does not exist")):
+        check_target(Path("none") / "p.html")
 
 
-def test_folder_target_is_refused(tmp_path: Path) -> None:
-    with pytest.raises(ValueError, match=re.escape(f"{tmp_path} is not a file")):
-        write_page(tmp_path, "new")
+def test_link_target_is_refused(here: Path) -> None:
+    Path("real.html").write_text("keep", encoding="utf-8")
+    Path("link.html").symlink_to("real.html")
+    with pytest.raises(ValueError, match=re.escape("link.html is a link")):
+        write_page(Path("link.html"), "new")
+    assert Path("real.html").read_text(encoding="utf-8") == "keep"
 
 
-def test_write_replaces_a_file_and_leaves_no_temp_file(tmp_path: Path) -> None:
-    out = tmp_path / "p.html"
+def test_folder_target_is_refused(here: Path) -> None:
+    Path("sub").mkdir()
+    with pytest.raises(ValueError, match=re.escape("sub is not a file")):
+        write_page(Path("sub"), "new")
+
+
+def test_write_replaces_a_file_and_leaves_no_temp_file(here: Path) -> None:
+    out = Path("p.html")
     out.write_text("old", encoding="utf-8")
     write_page(out, "new")
     assert out.read_text(encoding="utf-8") == "new"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["p.html"]
+    assert sorted(p.name for p in here.iterdir()) == ["p.html"]
 
 
 def test_failed_write_leaves_the_old_file_and_no_temp_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    here: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    out = tmp_path / "p.html"
+    out = Path("p.html")
     out.write_text("old", encoding="utf-8")
 
     def broken(source: str, target: Path) -> None:
         raise OSError(28, "No space left on device")
 
     monkeypatch.setattr(os, "replace", broken)
-    with pytest.raises(
-        ValueError, match=re.escape(f"cannot write {out}: No space left on device")
-    ):
+    message = "cannot write p.html: No space left on device"
+    with pytest.raises(ValueError, match=re.escape(message)):
         write_page(out, "new")
     assert out.read_text(encoding="utf-8") == "old"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["p.html"]
+    assert sorted(p.name for p in here.iterdir()) == ["p.html"]
 
 
-def test_unwritable_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unwritable_folder(here: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def broken(**kwargs: object) -> tuple[int, str]:
         raise OSError(13, "Permission denied")
 
     monkeypatch.setattr("demo.tempfile.mkstemp", broken)
-    target = tmp_path / "p.html"
-    with pytest.raises(
-        ValueError, match=re.escape(f"cannot write {target}: Permission denied")
-    ):
-        write_page(target, "new")
+    message = "cannot write p.html: Permission denied"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        write_page(Path("p.html"), "new")
 
 
 def test_main_reports_a_bad_target_before_running(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    here: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["--out", str(tmp_path / "none" / "p.html")]) == 2
-    err = capsys.readouterr().err
-    assert err.startswith("error: folder ")
-    assert err.endswith("does not exist\n")
+    assert main(["--out", "none/p.html"]) == 2
+    assert capsys.readouterr().err == "error: folder none does not exist\n"
 
 
 def test_hostile_path_is_escaped(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    here: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["--out", str(tmp_path / "\x1b[31m" / "p.html")]) == 2
-    err = capsys.readouterr().err
-    assert "\x1b" not in err
-    assert "\\x1b[31m" in err
+    assert main(["--out", "\x1b[31m/p.html"]) == 2
+    assert capsys.readouterr().err == "error: folder \\x1b[31m does not exist\n"
