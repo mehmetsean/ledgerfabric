@@ -24,6 +24,10 @@ AMEND_SUFFIX = " (amended)"
 Row = dict[str, str]
 
 
+class BatchError(Exception):
+    pass
+
+
 @dataclass
 class Batch:
     sequence: int
@@ -32,10 +36,26 @@ class Batch:
     rows: dict[str, list[Row]]
 
 
-def read_csv(path: Path) -> tuple[list[str], list[Row]]:
-    with path.open(encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        return list(reader.fieldnames or []), list(reader)
+def read_csv(path: Path, table: str) -> tuple[list[str], list[Row]]:
+    try:
+        with path.open(encoding="utf-8", newline="") as handle:
+            reader = csv.DictReader(handle)
+            columns = list(reader.fieldnames or [])
+            rows = list(reader)
+    except OSError as error:
+        raise BatchError(f"cannot read {path.name}: {error.strerror}") from error
+    except UnicodeDecodeError as error:
+        raise BatchError(f"{path.name} is not valid UTF-8: {error}") from error
+    except csv.Error as error:
+        raise BatchError(f"{path.name} is not valid csv: {error}") from error
+    for needed in (KEYS[table], TABLE_DATES[table]):
+        if needed not in columns:
+            raise BatchError(f"{path.name} has no column {needed}")
+    for number, row in enumerate(rows, start=2):
+        values = [row[KEYS[table]], row[TABLE_DATES[table]]]
+        if None in row.values() or not all(values) or len(values[1]) < 7:
+            raise BatchError(f"{path.name} line {number} is missing a value")
+    return columns, rows
 
 
 def split_batches(
@@ -45,7 +65,7 @@ def split_batches(
     columns: dict[str, list[str]] = {}
     data: dict[str, list[Row]] = {}
     for table in TABLE_DATES:
-        columns[table], data[table] = read_csv(source / f"{table}.csv")
+        columns[table], data[table] = read_csv(source / f"{table}.csv", table)
     months = sorted(
         {row[col][:7] for table, col in TABLE_DATES.items() for row in data[table]}
     )

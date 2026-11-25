@@ -2,6 +2,8 @@ import re
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from ledgerfabric.shim import (
     NotebookError,
@@ -92,3 +94,41 @@ def test_repo_notebooks_have_batch_id_parameter():
             encoding="utf-8"
         )
         assert read_parameters(text)["batch_id"] == "batch_001_2025-01"
+
+
+def test_parameter_errors_for_bad_code():
+    syntax = "# PARAMETERS CELL ********************\nx = (\n"
+    with pytest.raises(
+        NotebookError, match=re.escape("parameters cell is not valid Python: ")
+    ):
+        read_parameters(syntax)
+    call = "# PARAMETERS CELL ********************\nx = len([1])\n"
+    with pytest.raises(NotebookError, match=re.escape("parameter x is not a literal")):
+        read_parameters(call)
+
+
+def test_run_notebook_file_errors(tmp_path: Path):
+    with pytest.raises(
+        NotebookError,
+        match=re.escape("cannot read notebook: No such file or directory"),
+    ):
+        run_notebook(tmp_path, tmp_path, None, {})  # type: ignore[arg-type]
+    (tmp_path / "notebook-content.py").write_bytes(b"\xff\xfe")
+    with pytest.raises(
+        NotebookError,
+        match=re.escape(
+            "notebook is not valid UTF-8: 'utf-8' codec can't decode "
+            "byte 0xff in position 0: invalid start byte"
+        ),
+    ):
+        run_notebook(tmp_path, tmp_path, None, {})  # type: ignore[arg-type]
+
+
+@settings(max_examples=60, deadline=None)
+@given(body=st.text(alphabet="ab=1\n\"' (", max_size=30))
+def test_property_parameters_never_crash(body: str):
+    try:
+        found = read_parameters("# PARAMETERS CELL ********************\n" + body)
+    except NotebookError:
+        return
+    assert isinstance(found, dict)

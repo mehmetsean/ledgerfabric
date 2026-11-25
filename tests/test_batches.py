@@ -1,11 +1,17 @@
 import csv
 import json
+import re
 from pathlib import Path
+
+import pytest
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 from ledgerfabric.batches import (
     AMEND_SUFFIX,
     KEYS,
     TABLE_DATES,
+    BatchError,
     split_batches,
     write_answer_key,
     write_batch_files,
@@ -114,3 +120,107 @@ def test_files_and_answer_key(source_dir: Path, tmp_path: Path):
 def test_keys_match_spec():
     specs = load_spec(ROOT / "config" / "tables.json")
     assert {n: s.key for n, s in specs.items()} == KEYS
+
+
+def write_tables(folder: Path, override: dict[str, str]) -> None:
+    for table, header in HEADERS.items():
+        text = override.get(table, header + "\n")
+        (folder / f"{table}.csv").write_text(text, encoding="utf-8")
+
+
+def test_empty_source_gives_no_batches(tmp_path: Path):
+    write_tables(tmp_path, {})
+    assert split_batches(tmp_path, seed=1) == (
+        [],
+        {"seed": 1, "replays": [], "amendments": []},
+    )
+
+
+@pytest.mark.parametrize(
+    "table, text, message",
+    [
+        (
+            "ar_invoices",
+            "invoice_id\nA1\n",
+            "ar_invoices.csv has no column invoice_date",
+        ),
+        (
+            "ar_invoices",
+            "invoice_date\n2025-01-01\n",
+            "ar_invoices.csv has no column invoice_id",
+        ),
+        (
+            "ar_invoices",
+            "invoice_id,invoice_date\nA1\n",
+            "ar_invoices.csv line 2 is missing a value",
+        ),
+        (
+            "ar_invoices",
+            "invoice_id,invoice_date\nA1,\n",
+            "ar_invoices.csv line 2 is missing a value",
+        ),
+        (
+            "ar_invoices",
+            "invoice_id,invoice_date\n,2025-01-01\n",
+            "ar_invoices.csv line 2 is missing a value",
+        ),
+        (
+            "ar_invoices",
+            "invoice_id,invoice_date\nA1,2025\n",
+            "ar_invoices.csv line 2 is missing a value",
+        ),
+        ("ar_invoices", "", "ar_invoices.csv has no column invoice_id"),
+    ],
+)
+def test_bad_csv_shapes(tmp_path: Path, table: str, text: str, message: str):
+    write_tables(tmp_path, {table: text})
+    with pytest.raises(BatchError, match=re.escape(message)):
+        split_batches(tmp_path, seed=1)
+
+
+def test_missing_file(tmp_path: Path):
+    write_tables(tmp_path, {})
+    (tmp_path / "ap_payments.csv").unlink()
+    with pytest.raises(
+        BatchError,
+        match=re.escape("cannot read ap_payments.csv: No such file or directory"),
+    ):
+        split_batches(tmp_path, seed=1)
+
+
+def test_non_utf8_file(tmp_path: Path):
+    write_tables(tmp_path, {})
+    (tmp_path / "ap_payments.csv").write_bytes(b"\xff\xfe")
+    with pytest.raises(
+        BatchError,
+        match=re.escape(
+            "ap_payments.csv is not valid UTF-8: 'utf-8' codec can't decode "
+            "byte 0xff in position 0: invalid start byte"
+        ),
+    ):
+        split_batches(tmp_path, seed=1)
+
+
+def test_csv_error(tmp_path: Path):
+    big = "x" * 200000
+    write_tables(
+        tmp_path, {"ap_payments": f"payment_id,payment_date\n{big},2025-01-01\n"}
+    )
+    message = "ap_payments.csv is not valid csv: field larger than field limit (131072)"
+    with pytest.raises(BatchError, match=re.escape(message)):
+        split_batches(tmp_path, seed=1)
+
+
+@settings(
+    max_examples=40,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@given(text=st.text(alphabet='ab,\n"2025-01 \x00', max_size=60))
+def test_property_loader_never_crashes(tmp_path: Path, text: str):
+    write_tables(tmp_path, {"ap_payments": text})
+    try:
+        batches, _ = split_batches(tmp_path, seed=1)
+    except BatchError:
+        return
+    assert all(b.batch_id.startswith("batch_") for b in batches)

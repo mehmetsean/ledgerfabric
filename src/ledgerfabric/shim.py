@@ -61,20 +61,32 @@ def read_parameters(text: str) -> dict[str, Any]:
 
 def parameters_from(body: str) -> dict[str, Any]:
     found: dict[str, Any] = {}
-    for node in ast.parse(body).body:
+    try:
+        nodes = ast.parse(body).body
+    except SyntaxError as error:
+        raise NotebookError(f"parameters cell is not valid Python: {error}") from error
+    for node in nodes:
         if not isinstance(node, ast.Assign) or len(node.targets) != 1:
             raise NotebookError("parameters cell holds more than assignments")
         target = node.targets[0]
         if not isinstance(target, ast.Name):
             raise NotebookError("parameters cell holds more than assignments")
-        found[target.id] = ast.literal_eval(node.value)
+        try:
+            found[target.id] = ast.literal_eval(node.value)
+        except ValueError as error:
+            raise NotebookError(f"parameter {target.id} is not a literal") from error
     return found
 
 
 def run_notebook(
     folder: Path, root: Path, spark: SparkSession, params: dict[str, Any]
 ) -> dict[str, Any]:
-    text = (folder / "notebook-content.py").read_text(encoding="utf-8")
+    try:
+        text = (folder / "notebook-content.py").read_text(encoding="utf-8")
+    except OSError as error:
+        raise NotebookError(f"cannot read notebook: {error.strerror}") from error
+    except UnicodeDecodeError as error:
+        raise NotebookError(f"notebook is not valid UTF-8: {error}") from error
     known = read_parameters(text)
     for name in params:
         if name not in known:

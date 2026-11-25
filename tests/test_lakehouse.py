@@ -306,3 +306,10 @@ def test_property_load_spec_never_crashes(tmp_path: Path, value: object):
     except SpecError:
         return
     assert all(isinstance(s, TableSpec) and s.key in s.columns for s in result.values())
+
+
+def test_load_spec_missing_file(tmp_path: Path):
+    with pytest.raises(
+        SpecError, match=re.escape("cannot read spec: No such file or directory")
+    ):
+        load_spec(tmp_path / "none.json")
