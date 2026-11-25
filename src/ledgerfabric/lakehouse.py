@@ -1,0 +1,199 @@
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from delta.tables import DeltaTable
+from pyspark.sql import DataFrame, SparkSession, Window
+from pyspark.sql import functions as F
+from pyspark.sql.types import StringType, StructField, StructType
+
+ROW_HASH = "_row_hash"
+BATCH_SEQ = "_batch_seq"
+SEPARATOR = "\x1f"
+NULL_MARK = "\x00"
+
+
+class SpecError(Exception):
+    pass
+
+
+class SchemaDriftError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class TableSpec:
+    key: str
+    columns: dict[str, str]
+
+
+@dataclass(frozen=True)
+class Drift:
+    kind: str
+    column: str
+    detail: str
+
+
+@dataclass(frozen=True)
+class MergeCounts:
+    incoming: int
+    inserted: int
+    updated: int
+    unchanged: int
+
+
+def load_spec(path: Path) -> dict[str, TableSpec]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise SpecError(f"cannot read spec: {error.strerror}") from error
+    except UnicodeDecodeError as error:
+        raise SpecError(f"spec is not valid UTF-8: {error}") from error
+    except json.JSONDecodeError as error:
+        raise SpecError(f"spec is not valid JSON: {error}") from error
+    if not isinstance(raw, dict) or not raw:
+        raise SpecError("spec must be an object with at least one table")
+    return {name: parse_table(name, body) for name, body in raw.items()}
+
+
+def parse_table(name: str, body: Any) -> TableSpec:
+    if not isinstance(body, dict):
+        raise SpecError(f"table {name} must be an object")
+    key = body.get("key")
+    columns = body.get("columns")
+    if not isinstance(key, str):
+        raise SpecError(f"table {name} needs a string key")
+    if not isinstance(columns, dict) or not columns:
+        raise SpecError(f"table {name} needs a columns object")
+    if not all(isinstance(t, str) for t in columns.values()):
+        raise SpecError(f"table {name} has a column type that is not a string")
+    if key not in columns:
+        raise SpecError(f"table {name} key {key} is not a column")
+    return TableSpec(key, dict(columns))
+
+
+def diff_schema(actual: dict[str, str], expected: dict[str, str]) -> list[Drift]:
+    drift = []
+    for column in sorted(actual.keys() - expected.keys()):
+        drift.append(Drift("added", column, actual[column]))
+    for column in sorted(expected.keys() - actual.keys()):
+        drift.append(Drift("dropped", column, expected[column]))
+    for column in sorted(actual.keys() & expected.keys()):
+        if actual[column] != expected[column]:
+            drift.append(
+                Drift("retyped", column, f"{expected[column]} to {actual[column]}")
+            )
+    return drift
+
+
+def check_schema(frame: DataFrame, expected: dict[str, str]) -> list[Drift]:
+    actual = {n: t for n, t in frame.dtypes if not n.startswith("_")}
+    return diff_schema(actual, expected)
+
+
+def rows_to_frame(
+    spark: SparkSession, rows: list[dict[str, str]], columns: list[str]
+) -> DataFrame:
+    schema = StructType([StructField(c, StringType(), True) for c in columns])
+    return spark.createDataFrame(
+        [tuple(r.get(c) for c in columns) for r in rows], schema
+    )
+
+
+def cast_strings(frame: DataFrame, spec: TableSpec) -> DataFrame:
+    for name, dtype in frame.dtypes:
+        wanted = spec.columns.get(name)
+        if dtype == "string" and wanted and wanted != "string":
+            frame = frame.withColumn(name, F.col(name).cast(wanted))
+    return frame
+
+
+def add_hash(frame: DataFrame, spec: TableSpec) -> DataFrame:
+    parts = [
+        F.coalesce(F.col(c).cast("string"), F.lit(NULL_MARK)) for c in spec.columns
+    ]
+    return frame.withColumn(ROW_HASH, F.sha2(F.concat_ws(SEPARATOR, *parts), 256))
+
+
+def one_per_key(frame: DataFrame, key: str) -> DataFrame:
+    order = Window.partitionBy(key).orderBy(F.col(ROW_HASH).desc())
+    ranked = frame.withColumn("_rank", F.row_number().over(order))
+    return ranked.filter("_rank = 1").drop("_rank")
+
+
+def merge_silver(
+    spark: SparkSession,
+    tables: str,
+    name: str,
+    spec: TableSpec,
+    batch: DataFrame,
+    sequence: int,
+) -> MergeCounts:
+    typed = cast_strings(batch, spec)
+    drift = check_schema(typed, spec.columns)
+    if drift:
+        raise SchemaDriftError(f"{name}: {drift}")
+    frame = add_hash(typed.select(*spec.columns), spec)
+    frame = one_per_key(frame, spec.key).withColumn(BATCH_SEQ, F.lit(sequence))
+    incoming = frame.count()
+    path = f"{tables}/silver_{name}"
+    if not DeltaTable.isDeltaTable(spark, path):
+        frame.write.format("delta").save(path)
+        return MergeCounts(incoming, incoming, 0, 0)
+    target = DeltaTable.forPath(spark, path)
+    before = target.history(1).collect()[0]["version"]
+    newer = f"n.{BATCH_SEQ} > t.{BATCH_SEQ} AND n.{ROW_HASH} <> t.{ROW_HASH}"
+    (
+        target.alias("t")
+        .merge(frame.alias("n"), f"t.{spec.key} = n.{spec.key}")
+        .whenMatchedUpdateAll(condition=newer)
+        .whenNotMatchedInsertAll()
+        .execute()
+    )
+    last = target.history(1).collect()[0]
+    if last["version"] == before:
+        return MergeCounts(incoming, 0, 0, incoming)
+    metrics = last["operationMetrics"]
+    inserted = int(metrics["numTargetRowsInserted"])
+    updated = int(metrics["numTargetRowsUpdated"])
+    return MergeCounts(incoming, inserted, updated, incoming - inserted - updated)
+
+
+def save_gold(frame: DataFrame, tables: str, name: str) -> int:
+    frame.write.format("delta").mode("overwrite").option(
+        "overwriteSchema", "true"
+    ).save(f"{tables}/{name}")
+    return frame.count()
+
+
+def build_gold(spark: SparkSession, tables: str) -> dict[str, int]:
+    def silver(name: str) -> DataFrame:
+        return spark.read.format("delta").load(f"{tables}/silver_{name}")
+
+    sums = [
+        F.sum("debit_cents").alias("debit_cents"),
+        F.sum("credit_cents").alias("credit_cents"),
+    ]
+    trial = silver("journal_lines").groupBy("period", "account_id").agg(*sums)
+    trial = trial.withColumn(
+        "balance_cents", F.col("debit_cents") - F.col("credit_cents")
+    )
+    counts = {"gold_trial_balance": save_gold(trial, tables, "gold_trial_balance")}
+    ar = open_items(silver("ar_invoices"), silver("ar_receipts"), "customer_id")
+    counts["gold_ar_open_items"] = save_gold(ar, tables, "gold_ar_open_items")
+    ap = open_items(silver("ap_invoices"), silver("ap_payments"), "vendor_id")
+    counts["gold_ap_open_items"] = save_gold(ap, tables, "gold_ap_open_items")
+    return counts
+
+
+def open_items(invoices: DataFrame, paid: DataFrame, party: str) -> DataFrame:
+    totals = paid.groupBy("invoice_id").agg(F.sum("amount_cents").alias("paid_cents"))
+    joined = invoices.join(totals, "invoice_id", "left")
+    joined = joined.withColumn("paid_cents", F.coalesce("paid_cents", F.lit(0)))
+    joined = joined.withColumn(
+        "open_cents", F.col("amount_cents") - F.col("paid_cents")
+    )
+    keep = ["invoice_id", party, "invoice_date", "due_date"]
+    keep += ["amount_cents", "paid_cents", "open_cents"]
+    return joined.filter("open_cents > 0").select(*keep)

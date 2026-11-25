@@ -8,4 +8,4 @@ Options: store `.ipynb` files (the page says Fabric does not); store `notebook-c
 
 Decision: `notebook-content.py`. The first notebook, `nb_bronze_load`, has a header line, a metadata block, a parameter cell and one code cell, in the marker style that Fabric writes (`# METADATA ********************`, `# META` lines, `# CELL ********************`, `# PARAMETERS CELL ********************`). The markers were written from memory of that style and are not checked against a real export.
 
-Consequence: the checker only asks that `notebook-content.py` or `notebook-content.sql` exists. A parser that reports unknown markers is planned. The notebook has not run anywhere: it needs the local shim, which is planned.
+Consequence: the checker only asks that `notebook-content.py` or `notebook-content.sql` exists. A parser that reports unknown markers is planned. The three notebooks in `workspace/` run locally through the shim (`docs/shim.md`) in `tests/test_flow.py`. They have not run on Fabric.

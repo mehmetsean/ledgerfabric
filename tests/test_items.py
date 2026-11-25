@@ -36,7 +36,12 @@ def test_item_types_match_required_files():
 
 def test_repo_workspace_is_clean():
     folders = sorted(p.name for p in (ROOT / "workspace").iterdir())
-    assert folders == ["ledger.Lakehouse", "nb_bronze_load.Notebook"]
+    assert folders == [
+        "ledger.Lakehouse",
+        "nb_bronze_load.Notebook",
+        "nb_gold_build.Notebook",
+        "nb_silver_merge.Notebook",
+    ]
     assert check_workspace(ROOT / "workspace") == []
 
 

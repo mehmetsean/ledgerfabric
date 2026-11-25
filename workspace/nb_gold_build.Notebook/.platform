@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "nb_gold_build",
+    "description": "Rebuild the gold tables from silver"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "2ca75736-96ad-48de-8939-aeef1b91e51f"
+  }
+}

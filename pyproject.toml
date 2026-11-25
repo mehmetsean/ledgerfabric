@@ -36,6 +36,7 @@ packages = ["src/ledgerfabric"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["benchmarks"]
 addopts = "--cov=ledgerfabric --cov-branch --cov-fail-under=90 --cov-report=term-missing"
 
 [tool.ruff]
@@ -49,3 +50,7 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.mypy]
 strict = true
 files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["delta", "delta.*"]
+ignore_missing_imports = true

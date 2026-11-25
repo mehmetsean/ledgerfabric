@@ -1,6 +1,6 @@
 # ledgerfabric spec (v0.1)
 
-Status: early build. Built: the scaffold, the environment pin test, the synthbiz fixture, the item folder checker (`ledgerfabric.items`), and two first items (a lakehouse and a bronze load notebook). Everything else below is planned behavior. Nothing has run on Microsoft Fabric.
+Status: early build. Built: the scaffold, the environment pin test, the synthbiz fixture, the item folder checker (`ledgerfabric.items`), the local shim (`ledgerfabric.shim`, docs/shim.md), the batch splitter (`ledgerfabric.batches`), the silver MERGE, schema check and gold builder (`ledgerfabric.lakehouse`), three notebooks (bronze load, silver merge, gold build) and the benchmark script with its baseline. Not built in the lakehouse layer: the file hash column in bronze, period scoped gold (gold is rebuilt in full from silver after each batch), the partitioned `journal_lines` table. Everything else below is planned behavior. Nothing has run on Microsoft Fabric.
 
 ## Problem
 
@@ -30,7 +30,7 @@ Repo layout follows the Fabric Git format (item folder is `{displayName}.{Type}`
 
 Layers and flow:
 
-1. Lakehouse (PySpark, Delta): bronze append with batch id and file hash; silver typed, one row per business key, incremental MERGE with a row hash and batch sequence (higher sequence wins, equal hash is a no-op); gold `gold_trial_balance`, `gold_ar_open_items`, `gold_ap_open_items`. Schema check before each write: expected columns and types per table from a spec file, drift reported as added, dropped or retyped. Money in integer cents.
+1. Lakehouse (PySpark, Delta): bronze append with batch id and file hash; silver typed, one row per business key, incremental MERGE with a row hash and batch sequence (higher sequence wins, equal hash is a no-op; the hash breaks ties only inside one batch, and a higher sequence with different content always wins across batches); gold `gold_trial_balance`, `gold_ar_open_items`, `gold_ap_open_items`. Schema check before each write: expected columns and types per table from a spec file, drift reported as added, dropped or retyped. Money in integer cents.
 2. Warehouse (T-SQL): schema `dw`, dimensions `dim_account`, `dim_vendor`, `dim_customer`, `dim_date`, facts `fct_gl_line`, `fct_ap_open`, `fct_ar_open`; load procedure `dw.usp_load_ledger` (MERGE for dimensions, delete and insert by period for facts) reading the lakehouse gold tables.
 3. Pipeline: parameters (`batch_id`, `environment`), activities in order: notebook bronze, silver, quality, gold, warehouse load procedure, then a failure path (`dependsOn` condition `Failed`, a `Fail` activity with `message` and `errorCode`). Schedule kept as a separate definition. A local interpreter runs the same JSON: each notebook activity runs the matching notebook through the shim, `Failed` branches run when a step raises.
 4. Real time: Spark Structured Streaming reads event files (generated from synthbiz journal lines, with duplicates and late events) into Delta with a watermark and an idempotent MERGE in `foreachBatch`. KQL: `DatabaseSchema.kql` (table, ingestion mapping, update policy, function, materialized view) and queryset queries over the same events.
@@ -68,7 +68,7 @@ N batch rows, T silver rows, C columns, A pipeline activities, D dependencies, F
 
 ## Benchmark (benchmarks/run.py, Spark local[2], workers max 2)
 
-Question: for a batch sequence, how does incremental MERGE (silver and period scoped gold) compare with full reload of silver and gold? Baseline in `benchmarks/baseline.py`: read all bronze, deduplicate by key and highest batch sequence, rebuild, overwrite; same checks. Equality of silver and gold as sorted frames is asserted before any timing; otherwise exit nonzero. Inputs: synthbiz seed 42, 12, 36, 120 months, monthly batches. Metrics: median of 3 runs after one warm up, wall time for the last batch and the whole sequence, rows per second (rows processed per second of wall time), Delta file count, machine line. Second table: pipeline interpreter overhead against calling the notebooks directly. Expectation stated in advance: MERGE may be slower at this size. Output: docs/benchmark.md. CI runs the small form (12 months, equality only).
+Question: for a batch sequence, how does incremental MERGE (silver and period scoped gold) compare with full reload of silver and gold? Baseline in `benchmarks/baseline.py`: read all bronze, deduplicate by key and highest batch sequence, rebuild, overwrite; same checks. Equality of silver and gold as sorted frames is asserted before any timing; otherwise exit nonzero. Inputs: synthbiz seed 42, 12, 36, 120 months, monthly batches. Metrics: median of 3 runs after one warm up, wall time for the last batch and the whole sequence, rows per second (rows processed per second of wall time), Delta file count, machine line. Second table: pipeline interpreter overhead against calling the notebooks directly. Expectation stated in advance: MERGE may be slower at this size. Output: docs/benchmark.md. The tests run the equality check on 3 months of data; the 12 month equality only form is run by hand and is not a CI step.
 
 ## Test plan
 
