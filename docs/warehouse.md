@@ -89,6 +89,9 @@ Check: `tests/tsql/` has one file per rule and one clean file. `tests/test_tsql.
 
 - The twin holds the SELECT statements only. The `MERGE`, `DELETE` and `INSERT` logic around them is not run anywhere.
 - The twin does not enforce `NOT NULL` or key rules. A NULL date in gold gives a NULL row in the `dim_date` twin and a duplicate invoice stays duplicated (`tests/test_warehouse.py::test_twin_on_hand_built_rows_gives_hand_derived_tables`). On the fixture the twin output has no NULL (`tests/test_warehouse.py::test_twin_output_of_the_fixture_has_no_null`).
+- The real procedure has `NOT NULL` columns, so a NULL `due_date` in gold would make it fail on the `dim_date` and `fct_ap_open` inserts. The twin does not show this.
+- The twin drops the schema name from tables. A twin file that uses one table name with two schemas is refused.
+- `MERGE` and `BEGIN TRANSACTION` in the procedure were not checked against the Fabric surface area page by a test. Only the rules in the lint table below are.
 - Gold columns of type string, bigint, date and int are copied. Another type stops the twin with an error that names the column.
 - A twin file must be one SELECT without `INTO`. A SELECT that sqlglot cannot write for DuckDB (for example one with `FOR JSON`) is refused (`tests/test_tsql.py::test_to_duckdb_refuses_what_it_cannot_translate`). It is read without following a link, must be a regular file and may hold at most 100000 bytes.
 - The local pipeline step runs the twin only for `[dw].[usp_load_ledger]`. The name is matched exactly, letter case included. Another procedure in the workspace is refused with `has no local twin`.

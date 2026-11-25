@@ -232,7 +232,11 @@ def parse(text: str) -> list[exp.Expr]:
 
 
 def strip_catalog(tree: exp.Expr) -> exp.Expr:
+    schemas: dict[str, str] = {}
     for table in tree.find_all(exp.Table):
+        schema = table.db.lower()
+        if schemas.setdefault(table.name.lower(), schema) != schema:
+            raise TsqlError(f"table {clean(table.name, 60)} is used with two schemas")
         table.set("catalog", None)
         table.set("db", None)
     return tree

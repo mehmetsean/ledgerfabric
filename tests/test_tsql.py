@@ -357,6 +357,15 @@ def test_to_duckdb_refuses_select_into() -> None:
         to_duckdb("SELECT a INTO t FROM x")
 
 
+def test_to_duckdb_refuses_one_name_in_two_schemas() -> None:
+    with refuse("table x is used with two schemas"):
+        to_duckdb("SELECT a FROM dw.x JOIN dbo.x ON 1 = 1")
+
+
+def test_to_duckdb_keeps_one_schema_names_working() -> None:
+    assert to_duckdb("SELECT a FROM dw.x JOIN dw.y ON 1 = 1").count("dw") == 0
+
+
 @pytest.mark.parametrize(
     "text",
     ["SELECT a FROM x FOR JSON PATH", "SELECT a FROM x OPTION (MAXDOP 1)"],
