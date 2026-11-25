@@ -1,4 +1,6 @@
+import csv
 import json
+import re
 import shutil
 import time
 from collections.abc import Callable
@@ -11,7 +13,15 @@ from hypothesis import strategies as st
 
 from flow_tools import ROOT
 from ledgerfabric.kql import MAX_CHARS, RULES, check_realtime, check_script, scan
-from ledgerfabric.stream import SCHEMA
+from ledgerfabric.stream import (
+    SCHEMA,
+    Event,
+    load_events,
+    plan_arrivals,
+    write_event_files,
+)
+from ledgerfabric.tsql import TsqlError
+from ledgerfabric.twin import KQL_TWIN_NAMES, run_kql_twin
 
 WORKSPACE = ROOT / "workspace"
 SCRIPT = WORKSPACE / "kdb_events.KQLDatabase" / "DatabaseSchema.kql"
@@ -387,3 +397,67 @@ def test_the_checker_stays_fast_at_the_size_cap(piece: str) -> None:
         start = time.perf_counter()
         check_script(text)
         assert time.perf_counter() - start < 5
+
+
+def csv_totals(source_dir: Path, column: str) -> list[tuple[str, int, int, int]]:
+    path = source_dir / "journal_lines.csv"
+    with path.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    found: dict[str, list[int]] = {}
+    for row in rows:
+        total = found.setdefault(row[column], [0, 0, 0])
+        total[0] += 1
+        total[1] += int(row["debit_cents"])
+        total[2] += int(row["credit_cents"])
+    return [(key, a, b, c) for key, (a, b, c) in sorted(found.items())]
+
+
+def test_the_twin_numbers_equal_sums_from_the_csv(
+    source_dir: Path, tmp_path: Path
+) -> None:
+    events = load_events(source_dir / "journal_lines.csv", seed=42)
+    plan = plan_arrivals(events, 42)
+    assert (len(plan.duplicates), len(plan.late)) == (20, 5)
+    write_event_files(plan.files, tmp_path / "events")
+    numbers = run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
+    assert numbers["events_received"] == [(len(events) + 20,)]
+    by_period = csv_totals(source_dir, "period")
+    assert len(by_period) == 3
+    assert numbers["lines_by_period"] == by_period
+    assert numbers["lines_by_account"] == csv_totals(source_dir, "account_id")
+
+
+def hand_event(line: str, period: str, account: str, debit: int, credit: int) -> Event:
+    return {
+        "line_id": line,
+        "period": period,
+        "account_id": account,
+        "debit_cents": debit,
+        "credit_cents": credit,
+    }
+
+
+def test_the_twin_counts_copies_once_after_the_first_query(tmp_path: Path) -> None:
+    first = hand_event("a", "2025-01", "1000", 5, 0)
+    other = hand_event("b", "2025-02", "2000", 0, 5)
+    write_event_files([[first, other], [first]], tmp_path / "events")
+    numbers = run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
+    assert numbers == {
+        "events_received": [(3,)],
+        "lines_by_period": [("2025-01", 1, 5, 0), ("2025-02", 1, 0, 5)],
+        "lines_by_account": [("1000", 1, 5, 0), ("2000", 1, 0, 5)],
+    }
+
+
+def test_the_twin_has_one_file_per_queryset_tab() -> None:
+    data = json.loads((WORKSPACE / QUERYSET).read_text(encoding="utf-8"))
+    titles = [t["title"] for t in data["queryset"]["tabs"]]
+    assert titles == KQL_TWIN_NAMES
+    files = sorted(p.stem for p in (ROOT / "kql_twin").glob("*.sql"))
+    assert files == sorted(KQL_TWIN_NAMES)
+
+
+def test_a_twin_without_event_files_is_a_clean_error(tmp_path: Path) -> None:
+    message = "kql twin failed: IO Error: No files found that match the pattern"
+    with pytest.raises(TsqlError, match=re.escape(message)):
+        run_kql_twin(tmp_path, ROOT / "kql_twin")

@@ -19,6 +19,11 @@ TWIN_NAMES = [
 ]
 DUCK_TYPES = {"string": "VARCHAR", "bigint": "BIGINT", "date": "DATE", "int": "INTEGER"}
 MAX_SQL_BYTES = 100_000
+KQL_TWIN_NAMES = ["events_received", "lines_by_period", "lines_by_account"]
+EVENT_COLUMNS = (
+    "{line_id: 'VARCHAR', period: 'VARCHAR', account_id: 'VARCHAR', "
+    "debit_cents: 'BIGINT', credit_cents: 'BIGINT'}"
+)
 
 Rows = list[tuple[Any, ...]]
 
@@ -79,5 +84,28 @@ def twin_from_lake(spark: SparkSession, root: Path, twin_dir: Path) -> dict[str,
     try:
         load_gold(con, spark, root)
         return run_twin(con, twin_dir)
+    finally:
+        con.close()
+
+
+def run_kql_twin(events: Path, twin_dir: Path) -> dict[str, Rows]:
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(
+            "CREATE TABLE ledger_events AS SELECT * FROM read_json(?, "
+            f"format='newline_delimited', columns={EVENT_COLUMNS})",
+            [str(events / "*.json")],
+        )
+        con.execute(
+            "CREATE VIEW ledger_lines_latest AS "
+            "SELECT DISTINCT ON (line_id) * FROM ledger_events"
+        )
+        return {
+            name: con.execute(read_sql(twin_dir / f"{name}.sql")).fetchall()
+            for name in KQL_TWIN_NAMES
+        }
+    except duckdb.Error as error:
+        first = (str(error).splitlines() or [""])[0]
+        raise TsqlError(f"kql twin failed: {clean(first, 200)}") from error
     finally:
         con.close()
