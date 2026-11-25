@@ -1,6 +1,6 @@
 VENV ?= .venv
 
-.PHONY: setup lint types dashes test all
+.PHONY: setup lint types dashes test all demo demo-fail
 
 setup:
 	uv venv --clear --python 3.13 $(VENV)
@@ -19,3 +19,9 @@ test:
 	. $(VENV)/bin/activate && pytest
 
 all: lint types dashes test
+
+demo:
+	. $(VENV)/bin/activate && python scripts/demo.py
+
+demo-fail:
+	. $(VENV)/bin/activate && python scripts/demo.py --fail; test $$? -eq 1
