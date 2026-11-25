@@ -58,3 +58,12 @@ def test_dependabot_covers_actions_and_pip():
     text = read(".github/dependabot.yml")
     assert "package-ecosystem: github-actions" in text
     assert "package-ecosystem: pip" in text
+
+
+def test_notebooks_call_no_notebookutils():
+    for path in (ROOT / "workspace").glob("*.Notebook/notebook-content.py"):
+        text = path.read_text(encoding="utf-8")
+        assert "notebookutils" not in text, path
+        assert "mssparkutils" not in text, path
+    shim = read("docs/shim.md")
+    assert "call no `notebookutils` or `mssparkutils` function" in shim

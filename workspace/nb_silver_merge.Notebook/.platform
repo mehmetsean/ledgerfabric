@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "nb_silver_merge",
+    "description": "Merge one bronze batch into the silver tables"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "528517af-e3e5-4fe3-b0cb-82817987c1dc"
+  }
+}
