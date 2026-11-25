@@ -1,0 +1,116 @@
+import csv
+import json
+from pathlib import Path
+
+from ledgerfabric.batches import (
+    AMEND_SUFFIX,
+    KEYS,
+    TABLE_DATES,
+    split_batches,
+    write_answer_key,
+    write_batch_files,
+)
+from ledgerfabric.lakehouse import load_spec
+
+ROOT = Path(__file__).resolve().parent.parent
+
+HEADERS = {
+    "journal_lines": "line_id,posting_date,memo",
+    "ar_invoices": "invoice_id,invoice_date",
+    "ar_receipts": "receipt_id,receipt_date",
+    "ap_invoices": "invoice_id,invoice_date",
+    "ap_payments": "payment_id,payment_date",
+}
+
+
+def tiny_source(folder: Path) -> Path:
+    body = {
+        "journal_lines": [
+            "L1,2025-01-05,rent",
+            "L2,2025-01-09,fee",
+            "L3,2025-02-02,pay",
+        ],
+        "ar_invoices": ["A1,2025-01-10", "A2,2025-03-01"],
+        "ar_receipts": [],
+        "ap_invoices": ["P1,2025-02-11"],
+        "ap_payments": ["Q1,2025-03-04"],
+    }
+    for table, header in HEADERS.items():
+        text = "\n".join([header, *body[table]]) + "\n"
+        (folder / f"{table}.csv").write_text(text, encoding="utf-8")
+    return folder
+
+
+def test_split_by_month(tmp_path: Path):
+    batches, _ = split_batches(tiny_source(tmp_path), seed=1, replays=0, amends=0)
+    assert [b.batch_id for b in batches] == [
+        "batch_001_2025-01",
+        "batch_002_2025-02",
+        "batch_003_2025-03",
+    ]
+    sizes = [{t: len(r) for t, r in b.rows.items()} for b in batches]
+    assert sizes[0] == {
+        "journal_lines": 2,
+        "ar_invoices": 1,
+        "ar_receipts": 0,
+        "ap_invoices": 0,
+        "ap_payments": 0,
+    }
+    assert sizes[1]["journal_lines"] == 1 and sizes[1]["ap_invoices"] == 1
+    assert sizes[2]["ar_invoices"] == 1 and sizes[2]["ap_payments"] == 1
+
+
+def test_planted_rows_in_tiny_source(tmp_path: Path):
+    batches, answer = split_batches(tiny_source(tmp_path), seed=1, replays=1, amends=1)
+    assert len(answer["amendments"]) == 2
+    assert len(answer["replays"]) == 2
+    amended = {a["key"] for a in answer["amendments"]}
+    assert amended <= {"L1", "L2", "L3"}
+    for plant in answer["amendments"]:
+        later = batches[plant["batch"] - 1].rows["journal_lines"]
+        row = next(
+            r
+            for r in later
+            if r["line_id"] == plant["key"] and r["memo"].endswith(AMEND_SUFFIX)
+        )
+        assert row["memo"] == plant["old"] + AMEND_SUFFIX
+        assert plant["original_batch"] < plant["batch"]
+    for plant in answer["replays"]:
+        assert plant["key"] not in amended or plant["table"] != "journal_lines"
+        assert plant["original_batch"] < plant["batch"]
+
+
+def test_seed_is_deterministic(source_dir: Path):
+    first = split_batches(source_dir, seed=42)
+    second = split_batches(source_dir, seed=42)
+    other = split_batches(source_dir, seed=43)
+    assert first[1] == second[1]
+    assert first[1] != other[1]
+    assert len(first[1]["replays"]) > 0 and len(first[1]["amendments"]) > 0
+
+
+def test_replays_repeat_the_original_row(source_dir: Path):
+    batches, answer = split_batches(source_dir, seed=42)
+    for plant in answer["replays"]:
+        table, key = plant["table"], plant["key"]
+        early = batches[plant["original_batch"] - 1].rows[table]
+        late = batches[plant["batch"] - 1].rows[table]
+        original = next(r for r in early if r[KEYS[table]] == key)
+        assert original in late
+
+
+def test_files_and_answer_key(source_dir: Path, tmp_path: Path):
+    batches, answer = split_batches(source_dir, seed=42)
+    write_batch_files(batches[0], tmp_path)
+    for table in TABLE_DATES:
+        path = tmp_path / batches[0].batch_id / f"{table}.csv"
+        with path.open(encoding="utf-8", newline="") as f:
+            rows = list(csv.DictReader(f))
+        assert rows == batches[0].rows[table]
+    write_answer_key(answer, tmp_path / "key.json")
+    assert json.loads((tmp_path / "key.json").read_text(encoding="utf-8")) == answer
+
+
+def test_keys_match_spec():
+    specs = load_spec(ROOT / "config" / "tables.json")
+    assert {n: s.key for n, s in specs.items()} == KEYS

@@ -1,0 +1,74 @@
+{
+  "journal_lines": {
+    "key": "line_id",
+    "columns": {
+      "line_id": "string",
+      "je_id": "string",
+      "line_no": "int",
+      "posting_date": "date",
+      "period": "string",
+      "account_id": "string",
+      "debit_cents": "bigint",
+      "credit_cents": "bigint",
+      "memo": "string",
+      "source_type": "string",
+      "source_id": "string",
+      "created_by": "string",
+      "approved_by": "string"
+    }
+  },
+  "ar_invoices": {
+    "key": "invoice_id",
+    "columns": {
+      "invoice_id": "string",
+      "customer_id": "string",
+      "invoice_number": "string",
+      "invoice_date": "date",
+      "due_date": "date",
+      "amount_cents": "bigint",
+      "je_id": "string",
+      "created_by": "string"
+    }
+  },
+  "ar_receipts": {
+    "key": "receipt_id",
+    "columns": {
+      "receipt_id": "string",
+      "customer_id": "string",
+      "invoice_id": "string",
+      "receipt_date": "date",
+      "amount_cents": "bigint",
+      "je_id": "string",
+      "created_by": "string"
+    }
+  },
+  "ap_invoices": {
+    "key": "invoice_id",
+    "columns": {
+      "invoice_id": "string",
+      "vendor_id": "string",
+      "invoice_number": "string",
+      "invoice_date": "date",
+      "due_date": "date",
+      "amount_cents": "bigint",
+      "expense_account_id": "string",
+      "je_id": "string",
+      "created_by": "string",
+      "approved_by": "string"
+    }
+  },
+  "ap_payments": {
+    "key": "payment_id",
+    "columns": {
+      "payment_id": "string",
+      "vendor_id": "string",
+      "invoice_id": "string",
+      "payment_date": "date",
+      "amount_cents": "bigint",
+      "method": "string",
+      "je_id": "string",
+      "created_by": "string",
+      "approved_by": "string"
+    }
+  }
+}

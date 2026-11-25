@@ -1,0 +1,123 @@
+import csv
+import json
+import random
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+TABLE_DATES = {
+    "journal_lines": "posting_date",
+    "ar_invoices": "invoice_date",
+    "ar_receipts": "receipt_date",
+    "ap_invoices": "invoice_date",
+    "ap_payments": "payment_date",
+}
+KEYS = {
+    "journal_lines": "line_id",
+    "ar_invoices": "invoice_id",
+    "ar_receipts": "receipt_id",
+    "ap_invoices": "invoice_id",
+    "ap_payments": "payment_id",
+}
+AMEND_SUFFIX = " (amended)"
+
+Row = dict[str, str]
+
+
+@dataclass
+class Batch:
+    sequence: int
+    batch_id: str
+    columns: dict[str, list[str]]
+    rows: dict[str, list[Row]]
+
+
+def read_csv(path: Path) -> tuple[list[str], list[Row]]:
+    with path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        return list(reader.fieldnames or []), list(reader)
+
+
+def split_batches(
+    source: Path, seed: int, replays: int = 2, amends: int = 1
+) -> tuple[list[Batch], dict[str, Any]]:
+    rng = random.Random(seed)
+    columns: dict[str, list[str]] = {}
+    data: dict[str, list[Row]] = {}
+    for table in TABLE_DATES:
+        columns[table], data[table] = read_csv(source / f"{table}.csv")
+    months = sorted(
+        {row[col][:7] for table, col in TABLE_DATES.items() for row in data[table]}
+    )
+    batches = [
+        Batch(i, f"batch_{i:03d}_{m}", columns, {t: [] for t in TABLE_DATES})
+        for i, m in enumerate(months, start=1)
+    ]
+    by_month = dict(zip(months, batches, strict=True))
+    for table, col in TABLE_DATES.items():
+        for row in data[table]:
+            by_month[row[col][:7]].rows[table].append(row)
+    answer: dict[str, Any] = {"seed": seed, "replays": [], "amendments": []}
+    seen: list[tuple[str, Row, int]] = []
+    amended: set[str] = set()
+    for batch in batches:
+        originals = [(t, r, batch.sequence) for t in TABLE_DATES for r in batch.rows[t]]
+        if seen:
+            plant(rng, batch, seen, amended, answer, replays, amends)
+        seen.extend(originals)
+    return batches, answer
+
+
+def plant(
+    rng: random.Random,
+    batch: Batch,
+    seen: list[tuple[str, Row, int]],
+    amended: set[str],
+    answer: dict[str, Any],
+    replays: int,
+    amends: int,
+) -> None:
+    lines = [
+        s for s in seen if s[0] == "journal_lines" and s[1]["line_id"] not in amended
+    ]
+    for table, row, origin in rng.sample(lines, min(amends, len(lines))):
+        new = dict(row)
+        new["memo"] = row["memo"] + AMEND_SUFFIX
+        amended.add(row["line_id"])
+        batch.rows[table].append(new)
+        answer["amendments"].append(
+            {
+                "table": table,
+                "key": row["line_id"],
+                "batch": batch.sequence,
+                "original_batch": origin,
+                "column": "memo",
+                "old": row["memo"],
+                "new": new["memo"],
+            }
+        )
+    pool = [s for s in seen if s[1][KEYS[s[0]]] not in amended]
+    for table, row, origin in rng.sample(pool, min(replays, len(pool))):
+        batch.rows[table].append(dict(row))
+        answer["replays"].append(
+            {
+                "table": table,
+                "key": row[KEYS[table]],
+                "batch": batch.sequence,
+                "original_batch": origin,
+            }
+        )
+
+
+def write_batch_files(batch: Batch, folder: Path) -> None:
+    target = folder / batch.batch_id
+    target.mkdir(parents=True)
+    for table, rows in batch.rows.items():
+        with (target / f"{table}.csv").open("w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=batch.columns[table])
+            writer.writeheader()
+            writer.writerows(rows)
+
+
+def write_answer_key(answer: dict[str, Any], path: Path) -> None:
+    path.write_text(json.dumps(answer, indent=2) + "\n", encoding="utf-8")
