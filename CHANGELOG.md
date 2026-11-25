@@ -8,3 +8,4 @@
 - Local shim, seeded monthly batch splitter with planted replays and amendments, silver MERGE, schema check, gold tables, silver and gold notebooks.
 - Benchmark script and full reload baseline (equality check and small timing run).
 - Pipeline item with validator and local interpreter (failure path), report page, make demo and make demo-fail.
+- Warehouse item with DDL for 7 tables and the load procedure, T-SQL lint and parse, DuckDB twin of the load selects, and a stored procedure step in the pipeline that runs the twin locally.
