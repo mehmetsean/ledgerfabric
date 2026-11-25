@@ -33,7 +33,11 @@ def test_every_workflow_job_uses_the_local_runner():
     jobs = re.findall(r"^  (\w+):\n", text, re.MULTILINE)
     runners = re.findall(r"^    runs-on: (.*)$", text, re.MULTILINE)
     assert jobs == ["test", "ci"]
-    assert runners == ["[self-hosted, tuzunko-local]"] * len(jobs)
+    expected = (
+        "${{ github.event.repository.private && "
+        "fromJSON('[\"self-hosted\",\"tuzunko-local\"]') || 'ubuntu-latest' }}"
+    )
+    assert runners == [expected] * len(jobs)
 
 
 def test_workflow_jobs_have_timeouts():

@@ -16,11 +16,18 @@ jobs:
   test:
     name: test
     timeout-minutes: 30
-    runs-on: [self-hosted, tuzunko-local]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","tuzunko-local"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - if: ${{ !github.event.repository.private }}
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - if: ${{ !github.event.repository.private }}
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
       - run: uv venv --clear --seed --python 3.13 .venv
       - run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - run: uv pip install --python .venv/bin/python -e ".[dev]"
@@ -35,7 +42,7 @@ jobs:
     timeout-minutes: 5
     needs: [test]
     if: always()
-    runs-on: [self-hosted, tuzunko-local]
+    runs-on: ${{ github.event.repository.private && fromJSON('["self-hosted","tuzunko-local"]') || 'ubuntu-latest' }}
     steps:
       - env:
           TEST_RESULT: ${{ needs.test.result }}
