@@ -1,8 +1,10 @@
 import argparse
 import json
+import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from pyspark.sql import SparkSession
@@ -11,7 +13,7 @@ from synthbiz.io import write_dataset
 
 from ledgerfabric.batches import split_batches, write_batch_files
 from ledgerfabric.local import make_runner
-from ledgerfabric.pipeline import PipelineRun, run_local
+from ledgerfabric.pipeline import PipelineRun, clean, run_local
 from ledgerfabric.report import TABLE_ROWS, TableView, render_page
 from ledgerfabric.shim import get_spark
 
@@ -55,27 +57,76 @@ def run_all(
     return runs, tables
 
 
+def count_arg(low: int, high: int) -> Callable[[str], int]:
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(
+                f"{clean(text)} is not a number"
+            ) from error
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(f"must be from {low} to {high}")
+        return value
+
+    return parse
+
+
+def check_target(out: Path) -> None:
+    if not out.parent.is_dir():
+        raise ValueError(f"folder {clean(out.parent)} does not exist")
+    if out.is_symlink():
+        raise ValueError(f"{clean(out)} is a link")
+    if out.exists() and not out.is_file():
+        raise ValueError(f"{clean(out)} is not a file")
+
+
+def write_page(out: Path, text: str) -> None:
+    check_target(out)
+    try:
+        fd, temp = tempfile.mkstemp(dir=out.parent, prefix=".demo-", suffix=".tmp")
+    except OSError as error:
+        raise ValueError(
+            f"cannot write {clean(out)}: {clean(error.strerror)}"
+        ) from error
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temp, out)
+    except OSError as error:
+        Path(temp).unlink(missing_ok=True)
+        raise ValueError(
+            f"cannot write {clean(out)}: {clean(error.strerror)}"
+        ) from error
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Run the pipeline locally")
     parser.add_argument("--fail", action="store_true", help="plant a failure")
-    parser.add_argument("--months", type=int, default=3)
-    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--stable", action="store_true", help="leave out seconds")
+    parser.add_argument("--months", type=count_arg(1, 24), default=3)
+    parser.add_argument("--seed", type=count_arg(0, 1_000_000), default=42)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args(argv)
     name = "failure.html" if args.fail else "index.html"
     out = args.out or ROOT / "docs" / "demo" / name
-    with tempfile.TemporaryDirectory() as folder:
-        runs, tables = run_all(args.months, args.seed, args.fail, Path(folder))
-    data = json.loads(PIPELINE.read_text(encoding="utf-8"))
-    title = "ledgerfabric: local pipeline run"
-    if args.fail:
-        title = "ledgerfabric: local pipeline run with a planted failure"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(render_page(title, data, runs, tables), encoding="utf-8")
+    try:
+        check_target(out)
+        with tempfile.TemporaryDirectory() as folder:
+            runs, tables = run_all(args.months, args.seed, args.fail, Path(folder))
+        data = json.loads(PIPELINE.read_text(encoding="utf-8"))
+        title = "ledgerfabric: local pipeline run"
+        if args.fail:
+            title = "ledgerfabric: local pipeline run with a planted failure"
+        page = render_page(title, data, runs, tables, not args.stable)
+        write_page(out, page)
+    except ValueError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
     for batch_id, run in runs:
         states = ", ".join(f"{r.activity}={r.status}" for r in run.records)
-        print(f"{batch_id}: exit {run.exit_code}: {states}")
-    print(f"wrote {out}")
+        print(clean(f"{batch_id}: exit {run.exit_code}: {states}", 400))
+    print(clean(f"wrote {out}", 400))
     return 1 if any(run.failed for _, run in runs) else 0
 
 

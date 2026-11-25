@@ -9,6 +9,10 @@ NODE_H = 44
 GAP_X = 50
 GAP_Y = 26
 PAD = 16
+DISCLAIMER = (
+    "Decision support only. Not legal, tax, accounting or assurance advice. "
+    "No guarantee of compliance."
+)
 TABLE_ROWS = 10
 
 STATUS_ROWS = [
@@ -210,18 +214,22 @@ def activity_list(data: dict[str, Any]) -> str:
     return "<ol>" + "".join(items) + "</ol>"
 
 
-def run_table(run: PipelineRun, title: str) -> str:
+def run_table(run: PipelineRun, title: str, show_seconds: bool = True) -> str:
     head = '<tr><th scope="col">Activity</th><th scope="col">Status</th>'
-    head += '<th scope="col">Seconds</th><th scope="col">Rows after step</th>'
+    if show_seconds:
+        head += '<th scope="col">Seconds</th>'
+    head += '<th scope="col">Rows after step</th>'
     head += '<th scope="col">Message</th></tr>'
     body = []
     for r in run.records:
         rows = "" if r.rows is None else str(r.rows)
         message = f"{r.error_code} {r.message}".strip()
+        seconds = f'<td class="num">{r.seconds:.2f}</td>' if show_seconds else ""
         body.append(
             f'<tr><th scope="row">{escape(r.activity)}</th>'
             f'<td class="{escape(r.status)}">{escape(r.status)}</td>'
-            f'<td class="num">{r.seconds:.2f}</td><td class="num">{rows}</td>'
+            f"{seconds}"
+            f'<td class="num">{rows}</td>'
             f'<td class="text">{escape(message)}</td></tr>'
         )
     return scroll(title, head, "".join(body))
@@ -264,6 +272,7 @@ def render_page(
     data: dict[str, Any],
     runs: list[tuple[str, PipelineRun]],
     tables: list[TableView],
+    show_seconds: bool = True,
 ) -> str:
     sections = [
         "<h2>Pipeline</h2>",
@@ -278,7 +287,7 @@ def render_page(
     ]
     for batch_id, run in runs:
         outcome = "failed, exit code 1" if run.failed else "succeeded, exit code 0"
-        sections.append(run_table(run, f"Batch {batch_id}: {outcome}"))
+        sections.append(run_table(run, f"Batch {batch_id}: {outcome}", show_seconds))
     if tables:
         sections.append("<h2>Gold tables</h2>")
         sections.extend(data_table(view) for view in tables)
@@ -291,8 +300,7 @@ def render_page(
         '<body>\n<a class="skip" href="#main">Skip to content</a>\n'
         f'<main id="main">\n<h1>{escape(title)}</h1>\n'
         '<p class="notice">All data on this page is synthetic. Nothing here has run '
-        "on Microsoft Fabric. Decision support only. Not legal, tax, accounting or "
-        "assurance advice. No guarantee of compliance.</p>\n"
+        f"on Microsoft Fabric. {DISCLAIMER}</p>\n"
         + "\n".join(sections)
         + "\n<footer>Not affiliated with Microsoft. Microsoft Fabric is a trademark "
         "of Microsoft. All rights reserved by Mehmet Tuzunkan. You may view the "

@@ -1,9 +1,13 @@
 import json
 import re
 from pathlib import Path
+from typing import Any
+
+import pytest
 
 from ledgerfabric.pipeline import PipelineRun, Record
 from ledgerfabric.report import (
+    DISCLAIMER,
     STATUS_ROWS,
     TABLE_ROWS,
     TableView,
@@ -15,7 +19,11 @@ from ledgerfabric.report import (
 
 ROOT = Path(__file__).resolve().parent.parent
 PIPELINE = ROOT / "workspace" / "pl_ledger_daily.DataPipeline" / "pipeline-content.json"
-DATA = json.loads(PIPELINE.read_text(encoding="utf-8"))
+DATA: dict[str, Any] = json.loads(PIPELINE.read_text(encoding="utf-8"))
+FULL_DISCLAIMER = (
+    "Decision support only. Not legal, tax, accounting or assurance advice. "
+    "No guarantee of compliance."
+)
 
 
 def sample_run(failed: bool) -> PipelineRun:
@@ -29,7 +37,7 @@ def sample_run(failed: bool) -> PipelineRun:
     )
 
 
-def test_depths_follow_the_longest_path():
+def test_depths_follow_the_longest_path() -> None:
     found = depths(DATA["properties"]["activities"])
     assert found["nb_bronze_load"] == 0
     assert found["nb_gold_build"] == 2
@@ -37,7 +45,7 @@ def test_depths_follow_the_longest_path():
     assert found["fail_bronze"] == 1
 
 
-def test_mermaid_text_lists_every_edge():
+def test_mermaid_text_lists_every_edge() -> None:
     lines = mermaid_text(DATA).splitlines()
     assert lines[0] == "flowchart LR"
     assert "  nb_bronze_load --> nb_silver_merge" in lines
@@ -45,7 +53,7 @@ def test_mermaid_text_lists_every_edge():
     assert len(lines) == 6
 
 
-def test_svg_has_a_node_per_activity_and_a_dashed_edge_per_failure_path():
+def test_svg_has_a_node_per_activity_and_a_dashed_edge_per_failure_path() -> None:
     svg = pipeline_svg(DATA)
     assert svg.count("<rect") == 6
     assert svg.count("edge-failed") == 3
@@ -53,7 +61,7 @@ def test_svg_has_a_node_per_activity_and_a_dashed_edge_per_failure_path():
     assert 'role="img"' in svg
 
 
-def test_page_escapes_text_and_states_the_notices():
+def test_page_escapes_text_and_states_the_notices() -> None:
     tables = [TableView("t", ["c"], [["<x>"]] * 3, 30)]
     page = render_page("T", DATA, [("b<1>", sample_run(True))], tables)
     assert "b&lt;1&gt;: failed, exit code 1" in page
@@ -61,21 +69,28 @@ def test_page_escapes_text_and_states_the_notices():
     assert "<x>" not in page
     assert "t: first 3 of 30 rows" in page
     assert "All data on this page is synthetic" in page
-    assert "Decision support only" in page
+    assert FULL_DISCLAIMER in page
     assert 'name="viewport"' in page
-    assert "succeeded, exit code 0" in render_page(
-        "T", DATA, [("b", sample_run(False))], []
-    )
+    ok = render_page("T", DATA, [("b", sample_run(False))], [])
+    assert "succeeded, exit code 0" in ok
 
 
-def test_table_rows_are_capped():
+def test_seconds_column_can_be_left_out() -> None:
+    runs = [("b", sample_run(False))]
+    assert '<th scope="col">Seconds</th>' in render_page("T", DATA, runs, [])
+    stable = render_page("T", DATA, runs, [], show_seconds=False)
+    assert "Seconds" not in stable
+    assert "1.50" not in stable
+
+
+def test_table_rows_are_capped() -> None:
     rows = [[str(i)] for i in range(TABLE_ROWS + 5)]
     page = render_page("T", DATA, [], [TableView("t", ["c"], rows, len(rows))])
     assert f"first {TABLE_ROWS} of {TABLE_ROWS + 5} rows" in page
     assert page.count("<td>") == TABLE_ROWS + len(STATUS_ROWS)
 
 
-def test_page_loads_nothing_from_outside():
+def test_page_loads_nothing_from_outside() -> None:
     page = render_page("T", DATA, [("b", sample_run(False))], [])
     assert re.findall(r'(?:src|href)="(?!#)([^"]*)"', page) == [
         "https://www.linkedin.com/in/mstuzunkan"
@@ -83,7 +98,50 @@ def test_page_loads_nothing_from_outside():
     assert "<script" not in page
 
 
-def test_status_rows_are_named_in_the_readme():
-    readme = (ROOT / "README.md").read_text(encoding="utf-8")
-    for part, state in STATUS_ROWS:
-        assert f"{part}: {state}" in readme
+def readme_status_rows() -> list[tuple[str, str]]:
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    section = text.split("## Ran locally and not run\n", 1)[1].split("\n## ", 1)[0]
+    found = []
+    for line in section.splitlines():
+        match = re.fullmatch(r"- (.+): (ran locally|not run|planned)", line)
+        if match:
+            found.append((match.group(1), match.group(2)))
+    return found
+
+
+def test_status_rows_and_readme_list_match_in_both_directions() -> None:
+    readme = readme_status_rows()
+    assert readme == STATUS_ROWS
+    assert len(set(readme)) == len(readme)
+
+
+def test_disclaimer_is_the_same_everywhere() -> None:
+    assert DISCLAIMER == FULL_DISCLAIMER
+    for name in ["README.md", "docs/spec.md", "docs/benchmark.md"]:
+        text = (ROOT / name).read_text(encoding="utf-8")
+        assert FULL_DISCLAIMER in text, name
+
+
+DEMO_PAGES = sorted((ROOT / "docs" / "demo").glob("*.html"))
+
+
+def test_demo_pages_are_the_two_expected_ones() -> None:
+    assert [p.name for p in DEMO_PAGES] == ["failure.html", "index.html"]
+
+
+@pytest.mark.parametrize("page", DEMO_PAGES, ids=lambda p: p.name)
+def test_committed_demo_pages_are_self_contained(page: Path) -> None:
+    text = page.read_text(encoding="utf-8")
+    assert re.findall(r'(?:src|href)="(?!#)([^"]*)"', text) == [
+        "https://www.linkedin.com/in/mstuzunkan"
+    ]
+    assert sorted(set(re.findall(r"https?://[^\"'<) ]+", text))) == [
+        "http://www.w3.org/2000/svg",
+        "https://www.linkedin.com/in/mstuzunkan",
+    ]
+    for bad in ["<script", "<link", "@import", "url(http", "file:", "\x1b"]:
+        assert bad not in text, bad
+    for path_start in ["/var/", "/tmp/", "/private/", "/Users/", "/home/", "/Volumes/"]:
+        assert path_start not in text, path_start
+    assert FULL_DISCLAIMER in text
+    assert "Seconds" not in text
