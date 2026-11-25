@@ -5,18 +5,31 @@ from pyspark.sql import SparkSession
 
 from ledgerfabric.pipeline import (
     PipelineError,
+    ProcedureRunner,
     Runner,
     clean,
     parse_json,
+    procedure_key,
     read_file,
 )
 from ledgerfabric.shim import run_notebook
+from ledgerfabric.tsql import TsqlError
+from ledgerfabric.twin import twin_from_lake
+
+TWIN_NOTE = "twin selects ran in DuckDB, the procedure itself did not run"
+TWIN_OF = ("dw", "usp_load_ledger")
 
 LAYERS = {
     "nb_bronze_load": "bronze_",
     "nb_silver_merge": "silver_",
     "nb_gold_build": "gold_",
 }
+
+
+def hide_root(text: str, root: Path) -> str:
+    for folder in sorted({str(root), str(root.resolve())}, key=len, reverse=True):
+        text = text.replace(f"file:{folder}", "<lake>").replace(folder, "<lake>")
+    return text
 
 
 def notebook_folders(workspace: Path) -> dict[str, Path]:
@@ -63,12 +76,40 @@ def make_runner(workspace: Path, root: Path, spark: SparkSession) -> Runner:
         try:
             run_notebook(folder, root, spark, params)
         except Exception as error:
-            text = str(error).replace(f"file:{root}", "<lake>")
-            text = text.replace(str(root), "<lake>")
-            raise PipelineError(text) from error
+            raise PipelineError(hide_root(str(error), root)) from error
         prefix = LAYERS.get(folder.name.removesuffix(".Notebook"))
         if prefix is None:
             return 0
         return count_rows(spark, root, prefix, params.get("batch_id"))
+
+    return run
+
+
+def procedure_names(workspace: Path) -> set[tuple[str, str]]:
+    found = set()
+    for path in sorted(workspace.glob("*.Warehouse/*/StoredProcedures/*.sql")):
+        if path.is_file() and not path.is_symlink():
+            found.add((path.parent.parent.name, path.stem))
+    return found
+
+
+def make_procedure_runner(
+    workspace: Path, root: Path, spark: SparkSession, twin_dir: Path
+) -> ProcedureRunner:
+    names = procedure_names(workspace)
+
+    def run(called: str) -> tuple[int, str]:
+        key = procedure_key(called)
+        if key is None or key not in names:
+            raise PipelineError(f"no procedure {clean(called)} in the workspace")
+        if key != TWIN_OF:
+            raise PipelineError(f"procedure {clean(called)} has no local twin")
+        try:
+            tables = twin_from_lake(spark, root, twin_dir)
+        except TsqlError as error:
+            raise PipelineError(str(error)) from error
+        except Exception as error:
+            raise PipelineError(hide_root(str(error), root)) from error
+        return sum(len(rows) for rows in tables.values()), TWIN_NOTE
 
     return run

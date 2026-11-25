@@ -2,7 +2,12 @@ import re
 import subprocess
 from importlib.metadata import version
 
-PINS = {"pyspark": "4.1.0", "delta-spark": "4.1.0"}
+PINS = {
+    "pyspark": "4.1.0",
+    "delta-spark": "4.1.0",
+    "sqlglot": "30.35.0",
+    "duckdb": "2.0.1",
+}
 JDK_MAJOR = 21
 PYTHON_MINOR = (3, 13)
 

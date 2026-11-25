@@ -1,8 +1,16 @@
 # ledgerfabric
 
-Status: early build. Built today: the project scaffold, the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, the item folder checker (`ledgerfabric.items`), the local shim (`ledgerfabric.shim`), a seeded monthly batch splitter with planted replayed and amended rows (`ledgerfabric.batches`), the silver MERGE with a schema check and the gold tables (`ledgerfabric.lakehouse`), a benchmark script with a full reload baseline, the pipeline validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`, and five items in `workspace/`: a lakehouse, the notebooks `nb_bronze_load`, `nb_silver_merge` and `nb_gold_build`, and the pipeline `pl_ledger_daily`. Everything else is planned. The planned design is in [docs/spec.md](docs/spec.md).
+ledgerfabric is planned to be one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git, with every part that can be checked on a laptop checked there, and every part that cannot written, linted and marked "not run". Nothing has run on Microsoft Fabric. Check what exists with `make setup` and `make all`.
 
-ledgerfabric is planned to be one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git, with every part that can be checked on a laptop checked there, and every part that cannot written, linted and marked "not run".
+Status: early build. Built today:
+
+- Six items in `workspace/`: a lakehouse, the notebooks `nb_bronze_load`, `nb_silver_merge` and `nb_gold_build`, the pipeline `pl_ledger_daily` and the Warehouse `wh_ledger`.
+- Lakehouse layer: a seeded monthly batch splitter with planted replayed and amended rows (`ledgerfabric.batches`), the silver MERGE with a schema check and the gold tables (`ledgerfabric.lakehouse`), run through the local shim (`ledgerfabric.shim`).
+- Warehouse layer: DDL for 7 tables in the schema `dw`, the load procedure `dw.usp_load_ledger`, a T-SQL lint and parse (`ledgerfabric.tsql`) and a DuckDB twin of the load SELECT statements (`ledgerfabric.twin`, `warehouse_twin/`). See [docs/warehouse.md](docs/warehouse.md).
+- Pipeline: the validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`.
+- Checks: the item folder checker (`ledgerfabric.items`), the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture and a benchmark script with a full reload baseline.
+
+Everything else is planned. The planned design is in [docs/spec.md](docs/spec.md).
 
 Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 
@@ -11,6 +19,7 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 - Nothing has run on Microsoft Fabric.
 - On this Mac (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the three notebooks run through the shim on synthetic data (seed 42, 3 months): row counts and totals are compared with sums read straight from the CSV files.
 - The notebooks have not run on Fabric. The silver and gold notebooks import the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
+- The Warehouse files have not run on Fabric or on any T-SQL engine. The tests lint and parse every `.sql` file and run the SELECT statements of the load procedure in DuckDB on the gold tables: the fact results equal gold, and the dimension results equal values derived in Python.
 - The merge against full reload equality check runs in the tests (3 months) and by hand with `python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ.
 
 ## Ran locally and not run
@@ -19,11 +28,15 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 - Pipeline JSON validator: ran locally
 - Pipeline interpreter with the failure path: ran locally
 - Bronze, silver and gold notebooks in local Spark: ran locally
+- T-SQL lint and parse of the Warehouse files: ran locally
+- DuckDB twin of the Warehouse load selects: ran locally
 - Pipeline on Microsoft Fabric: not run
 - Notebooks on Microsoft Fabric: not run
-- Quality checks and the Warehouse load procedure: planned
+- Warehouse DDL on a Fabric Warehouse: not run
+- dw.usp_load_ledger execution: not run
+- Quality checks: planned
 
-The same table is on the demo pages. The pipeline definition is described in [docs/pipeline.md](docs/pipeline.md).
+The same table is on the demo pages. The pipeline definition is described in [docs/pipeline.md](docs/pipeline.md) and the Warehouse layer in [docs/warehouse.md](docs/warehouse.md).
 
 ## Check what exists today
 
@@ -47,6 +60,10 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](docs/adr/0013-local-stack-pin.md).
 - Silver `_batch_seq` can differ between load orders when a replayed row is identical (an equal hash is a no-op), so order checks compare the table columns without it. See [docs/shim.md](docs/shim.md) for the path mapping limits.
 - The pipeline `parameters` block and the `TridentNotebook` and `Fail` activity shapes are written from the Microsoft Learn definition pages and the Data Factory style; they are not confirmed by an export or by a Fabric run, see [docs/pipeline.md](docs/pipeline.md) and [docs/adr/0007-pipeline-json-validator.md](docs/adr/0007-pipeline-json-validator.md).
+- The pipeline step `wh_load_ledger` runs only the DuckDB twin locally. The procedure, its `MERGE`, `DELETE` and `INSERT` statements and the table DDL are linted and parsed, never run. The shape of the stored procedure activity in the pipeline JSON is written from the Data Factory style and is not confirmed by an export.
+- T-SQL integer division and `LEN` differ in DuckDB: `7 / 2` is 3 in T-SQL and 3.5 in DuckDB, and `LEN` ignores trailing spaces only in T-SQL. The shipped twin SELECTs use no slash. The T-SQL values are documented behavior, not run here. See [docs/warehouse.md](docs/warehouse.md).
+- The T-SQL lint is a text scan with 10 rules and does not read text inside strings. DuckDB is another dialect than the Fabric Warehouse. See the limits in [docs/warehouse.md](docs/warehouse.md) and the decisions in [docs/adr/0004-gold-in-lakehouse.md](docs/adr/0004-gold-in-lakehouse.md), [docs/adr/0005-warehouse-business-keys.md](docs/adr/0005-warehouse-business-keys.md) and [docs/adr/0006-local-tsql-strategy.md](docs/adr/0006-local-tsql-strategy.md).
+- The open item facts `fct_ap_open` and `fct_ar_open` are reloaded in full, not by period, because they have no period column.
 - The bronze file hash and period scoped gold from the spec are not built.
 - Ties: the row hash breaks ties only inside one batch (the higher hash is kept). Across batches a higher sequence number with different content always wins, whatever the hash. Two loads with the same sequence number and different content keep the row loaded first. The baseline breaks ties inside a batch the same way.
 - Values are checked only by their types. An amount such as `12.5` or `12.5x` makes the cast fail and the batch is not written, so no null amount reaches silver or the trial balance. Dates are checked in the batch splitter, not in later layers.

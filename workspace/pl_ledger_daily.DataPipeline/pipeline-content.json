@@ -80,6 +80,31 @@
         }
       },
       {
+        "name": "wh_load_ledger",
+        "type": "SqlServerStoredProcedure",
+        "dependsOn": [
+          {
+            "activity": "nb_gold_build",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "storedProcedureName": "[dw].[usp_load_ledger]"
+        },
+        "linkedService": {
+          "name": "wh_ledger",
+          "properties": {
+            "type": "DataWarehouse",
+            "typeProperties": {
+              "artifactId": "e4a8c1d7-6b32-4f95-8a0d-3c7e91b5f264",
+              "workspaceId": "00000000-0000-0000-0000-000000000000"
+            }
+          }
+        }
+      },
+      {
         "name": "fail_bronze",
         "type": "Fail",
         "dependsOn": [
@@ -125,6 +150,22 @@
         "typeProperties": {
           "message": "Step nb_gold_build failed for batch @{pipeline().parameters.batch_id}",
           "errorCode": "LF_GOLD"
+        }
+      },
+      {
+        "name": "fail_warehouse",
+        "type": "Fail",
+        "dependsOn": [
+          {
+            "activity": "wh_load_ledger",
+            "dependencyConditions": [
+              "Failed"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "message": "Step wh_load_ledger failed for batch @{pipeline().parameters.batch_id}",
+          "errorCode": "LF_WAREHOUSE"
         }
       }
     ]

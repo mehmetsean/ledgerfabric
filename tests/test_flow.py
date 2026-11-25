@@ -12,11 +12,8 @@ from flow_tools import ROOT, SPECS, row_digest
 from ledgerfabric.batches import (
     AMEND_SUFFIX,
     Batch,
-    split_batches,
-    write_batch_files,
 )
 from ledgerfabric.lakehouse import rows_to_frame
-from ledgerfabric.shim import run_notebook
 
 WORKSPACE = ROOT / "workspace"
 COUNTS = {
@@ -31,28 +28,6 @@ COUNTS = {
 def read(source: Path, table: str) -> list[dict[str, str]]:
     with (source / f"{table}.csv").open(encoding="utf-8", newline="") as handle:
         return list(csv.DictReader(handle))
-
-
-@pytest.fixture(scope="module")
-def split(source_dir: Path) -> tuple[list[Batch], dict]:
-    return split_batches(source_dir, seed=42)
-
-
-@pytest.fixture(scope="module")
-def lake(
-    spark: SparkSession,
-    split: tuple[list[Batch], dict],
-    tmp_path_factory: pytest.TempPathFactory,
-) -> Path:
-    root = tmp_path_factory.mktemp("lake")
-    (root / "Files" / "schema").mkdir(parents=True)
-    shutil.copy(ROOT / "config" / "tables.json", root / "Files" / "schema")
-    for batch in split[0]:
-        write_batch_files(batch, root / "Files" / "batches")
-        params = {"batch_id": batch.batch_id}
-        for name in ("nb_bronze_load", "nb_silver_merge", "nb_gold_build"):
-            run_notebook(WORKSPACE / f"{name}.Notebook", root, spark, params)
-    return root
 
 
 def table(spark: SparkSession, lake: Path, name: str) -> list[dict]:

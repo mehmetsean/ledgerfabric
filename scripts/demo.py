@@ -12,7 +12,7 @@ from synthbiz.generate import Params, generate
 from synthbiz.io import write_dataset
 
 from ledgerfabric.batches import split_batches, write_batch_files
-from ledgerfabric.local import make_runner
+from ledgerfabric.local import make_procedure_runner, make_runner
 from ledgerfabric.pipeline import PipelineRun, clean, run_local
 from ledgerfabric.report import TABLE_ROWS, TableView, render_page
 from ledgerfabric.shim import get_spark
@@ -43,16 +43,18 @@ def run_all(
     shutil.copy(ROOT / "config" / "tables.json", root / "Files" / "schema")
     spark = get_spark(work / "warehouse")
     runner = make_runner(WORKSPACE, root, spark)
+    procedure = make_procedure_runner(WORKSPACE, root, spark, ROOT / "warehouse_twin")
     runs = []
     chosen = batches[:1] if fail else batches
     for batch in chosen:
         write_batch_files(batch, root / "Files" / "batches")
-        run = run_local(PIPELINE, {"batch_id": batch.batch_id}, runner)
+        params = {"batch_id": batch.batch_id}
+        run = run_local(PIPELINE, params, runner, run_procedure=procedure)
         runs.append((batch.batch_id, run))
     if fail:
-        runs.append(
-            (MISSING_BATCH, run_local(PIPELINE, {"batch_id": MISSING_BATCH}, runner))
-        )
+        params = {"batch_id": MISSING_BATCH}
+        run = run_local(PIPELINE, params, runner, run_procedure=procedure)
+        runs.append((MISSING_BATCH, run))
     tables = [gold_view(spark, root, name) for name in GOLD]
     return runs, tables
 

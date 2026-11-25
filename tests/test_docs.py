@@ -1,7 +1,13 @@
 import re
+from importlib.metadata import requires
 from pathlib import Path
 
+from list_licenses import NAMES, license_of
+
 from ledgerfabric.env import PINS
+from ledgerfabric.local import TWIN_NOTE
+from ledgerfabric.tsql import MAX_CHARS, RULE_NAMES
+from ledgerfabric.twin import MAX_SQL_BYTES, TWIN_NAMES
 
 ROOT = Path(__file__).resolve().parent.parent
 LINK = re.compile(r"\]\(([^)#]+)(?:#[^)]*)?\)")
@@ -47,9 +53,15 @@ def test_workflow_jobs_have_timeouts():
 
 def test_notices_and_readme_state_the_pins():
     notices = read("THIRD_PARTY_NOTICES.md")
+    lines = notices.splitlines()
     for name, pin in PINS.items():
         assert f"{name} (pinned {pin})" in notices
-        assert f"{name} {pin}: Apache-2.0" in notices
+    for name in NAMES:
+        label = f"{name} {PINS[name]}" if name in PINS else name
+        assert f"- {label}: {license_of(name)}" in lines, name
+    assert set(PINS) <= set(NAMES)
+    assert license_of("sqlglot") == "MIT"
+    assert license_of("duckdb") == "MIT License (classifier)"
     assert f"pyspark {PINS['pyspark']}" in read("README.md")
     assert f"delta-spark {PINS['delta-spark']}" in read("README.md")
 
@@ -67,3 +79,70 @@ def test_notebooks_call_no_notebookutils():
         assert "mssparkutils" not in text, path
     shim = read("docs/shim.md")
     assert "call no `notebookutils` or `mssparkutils` function" in shim
+
+
+def test_new_runtime_dependencies_need_no_other_package() -> None:
+    for name in ("sqlglot", "duckdb"):
+        needed = [line for line in requires(name) or [] if "extra ==" not in line]
+        assert needed == [], name
+
+
+DOCS = [
+    "README.md",
+    *sorted(str(p.relative_to(ROOT)) for p in ROOT.glob("docs/**/*.md")),
+]
+TEST_REF = re.compile(r"(tests/\w+\.py)::(\w+)")
+
+
+def test_every_test_named_in_the_docs_exists() -> None:
+    found = [(name, ref) for name in DOCS for ref in TEST_REF.findall(read(name))]
+    assert len(found) >= 20
+    for name, (path, test) in found:
+        assert (ROOT / path).is_file(), (name, path)
+        assert re.search(rf"^def {test}\(", read(path), re.MULTILINE), (name, test)
+
+
+def test_relative_links_in_the_docs_resolve() -> None:
+    count = 0
+    for name in DOCS:
+        for link in LINK.findall(read(name)):
+            if "://" not in link:
+                count += 1
+                assert (ROOT / name).parent.joinpath(link).exists(), (name, link)
+    assert count >= 15
+
+
+def table_first_cells(text: str, heading: str) -> list[str]:
+    section = text.split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
+    rows = [line for line in section.splitlines() if line.startswith("| `")]
+    return [row.split("|")[1].strip().strip("`") for row in rows]
+
+
+def test_warehouse_page_lists_the_rules_tables_and_caps_of_the_code() -> None:
+    page = read("docs/warehouse.md")
+    assert table_first_cells(page, "Lint rules") == RULE_NAMES
+    assert table_first_cells(page, "Files") == TWIN_NAMES
+    assert f"the {len(RULE_NAMES)} lint rules below" in page
+    assert f"Only the {len(RULE_NAMES)} rules above" in page
+    assert f"{len(TWIN_NAMES)} tables, one file each" in page
+    assert f"{len(TWIN_NAMES)} SELECT files" in page
+    assert f"runs the {len(TWIN_NAMES)} SELECTs" in page
+    assert f"at most {MAX_CHARS} characters" in page
+    assert f"at most {MAX_SQL_BYTES} bytes" in page
+    assert f"reports `{TWIN_NOTE}`" in page
+    for path in re.findall(r"`((?:workspace|warehouse_twin|tests)/[^`:*]+)`", page):
+        assert (ROOT / path).exists(), path
+
+
+def test_other_docs_state_the_same_counts_and_note() -> None:
+    rules, tables = len(RULE_NAMES), len(TWIN_NAMES)
+    assert f"text scan with {rules} rules" in read("README.md")
+    assert f"DDL for {tables} tables" in read("README.md")
+    assert f"DDL for {tables} tables" in read("CHANGELOG.md")
+    assert f"DDL for the {tables} `dw` tables" in read("docs/spec.md")
+    adr = read("docs/adr/0006-local-tsql-strategy.md")
+    assert f"{rules} rules, listed in" in adr
+    assert f"The cap is {MAX_CHARS} characters" in adr
+    pipeline = read("docs/pipeline.md")
+    assert f"the message `{TWIN_NOTE}`" in pipeline
+    assert f"the {tables} twin SELECT statements" in pipeline

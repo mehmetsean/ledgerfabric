@@ -5,8 +5,9 @@
 ## Definition
 
 - Parameters: `batch_id` and `environment`, both of type `string`, with default values.
-- Activities in order: `nb_bronze_load`, `nb_silver_merge`, `nb_gold_build` (type `TridentNotebook`, each after the one before with condition `Succeeded`). A quality activity and a Warehouse load activity are planned and not in the file.
-- Failure path: `fail_bronze`, `fail_silver` and `fail_gold` (type `Fail`, each with `message` and `errorCode`), each after its step with condition `Failed`.
+- Activities in order: `nb_bronze_load`, `nb_silver_merge`, `nb_gold_build` (type `TridentNotebook`), then `wh_load_ledger` (type `SqlServerStoredProcedure`), each after the one before with condition `Succeeded`. A quality activity is planned and not in the file.
+- Failure path: `fail_bronze`, `fail_silver`, `fail_gold` and `fail_warehouse` (type `Fail`, each with `message` and `errorCode`), each after its step with condition `Failed`.
+- `wh_load_ledger` names the procedure `[dw].[usp_load_ledger]`. Its `linkedService` block holds the `logicalId` of the Warehouse item as `artifactId` and the all zero GUID as `workspaceId`, with no endpoint address (`tests/test_local_run.py::test_the_pipeline_activity_points_at_the_warehouse_item`).
 - Each notebook activity passes `batch_id` from `@pipeline().parameters.batch_id`. The notebook id is the `logicalId` from the notebook's `.platform`, and the workspace id is the all zero GUID.
 
 ## Validator
@@ -20,6 +21,7 @@
 - every task activity has another activity that depends on it with the condition `Failed`
 - a `Fail` activity has a non-empty `message` and `errorCode`
 - a `TridentNotebook` activity has a `notebookId`
+- a `SqlServerStoredProcedure` activity has a `storedProcedureName` of two parts, schema and name, each made of ASCII letters, digits and `_`, with or without brackets (`[dw].[usp_load_ledger]` or `dw.usp_load_ledger`). An expression is not allowed there. The `linkedService` block is not checked
 - each parameter has a known type (`string`, `int`, `float`, `bool`, `array` or `object`, `string` when `type` is missing) and its `defaultValue` fits that type
 - expressions are read in two places only: a notebook parameter value and a `Fail` message. The whole value `@pipeline().parameters.<name>` is allowed in a notebook parameter, and the text form `@{pipeline().parameters.<name>}` is allowed in both places. Each name must be declared. Any `@pipeline(` or `@{` left after the text forms are taken out is a problem, so nested paths such as `.p.y` or `.p['y']` and mixed forms such as `x @pipeline().parameters.p` are refused
 - any other value that starts with `@` in a notebook parameter (for example `@utcnow()`) is not checked by `validate`; the step fails when it runs
@@ -31,16 +33,19 @@ Check: `tests/test_pipeline.py` has one broken fixture per rule, a hypothesis te
 
 ## Local interpreter
 
-`ledgerfabric.pipeline.run_local(pipeline, params, runner)` walks the activities in topological order. An activity runs when each dependency ended in one of its listed conditions, and is `Skipped` otherwise. A notebook that raises ends as `Failed`, and the `Failed` branches then run. A `Fail` activity that runs ends as `Failed` with its message and error code. The run exits with 1 when any record is `Failed`. If the runner raises something that is not an `Exception` (for example `KeyboardInterrupt`), the step is recorded as `Failed` with the message `interrupted: <name>` and the error is raised again. A caller that passes a list as `trace` keeps the records written so far. Checks: `tests/test_pipeline.py::test_base_exception_keeps_the_partial_trace`.
+`ledgerfabric.pipeline.run_local(pipeline, params, runner, run_procedure=...)` walks the activities in topological order. An activity runs when each dependency ended in one of its listed conditions, and is `Skipped` otherwise. A notebook that raises ends as `Failed`, and the `Failed` branches then run. A `Fail` activity that runs ends as `Failed` with its message and error code. The run exits with 1 when any record is `Failed`. If the runner raises something that is not an `Exception` (for example `KeyboardInterrupt`), the step is recorded as `Failed` with the message `interrupted: <name>` and the error is raised again. A caller that passes a list as `trace` keeps the records written so far. Checks: `tests/test_pipeline.py::test_base_exception_keeps_the_partial_trace`.
 
-`ledgerfabric.local.make_runner` runs the notebook through the shim (see [shim.md](shim.md)). Parameter values passed to `run_local` are checked against the declared type. A bad value is a `PipelineError`.
+`ledgerfabric.local.make_runner` runs the notebook through the shim (see [shim.md](shim.md)).
 
-The `rows` value in a record is the row count of the tables of that layer after the step: bronze counts the rows of the batch, silver and gold count all rows. A notebook other than `nb_bronze_load`, `nb_silver_merge` and `nb_gold_build` reports 0. A `Fail` or skipped activity has no value.
+`ledgerfabric.local.make_procedure_runner` handles the stored procedure activity. It does not run the procedure. It looks the name up in the `StoredProcedures` folders of the workspace (exact match, letter case included), and for `[dw].[usp_load_ledger]` it runs the DuckDB twin of the SELECT statements on the gold tables (see [warehouse.md](warehouse.md)). The record of that step carries the message `twin selects ran in DuckDB, the procedure itself did not run`. A missing gold table ends the step as `Failed`, and `fail_warehouse` then runs (`tests/test_local_run.py::test_warehouse_failure_takes_its_failure_branch`). The runner raises `PipelineError` for a twin file that cannot be read and for a procedure with no twin (`tests/test_local_run.py::test_a_missing_twin_file_fails_the_step_with_a_short_message`, `tests/test_local_run.py::test_a_procedure_without_a_twin_is_refused`), and `run_local` records any error of the runner as `Failed` (`tests/test_pipeline.py::test_procedure_failure_takes_its_failure_branch`). Without a procedure runner `run_local` refuses a pipeline that has such an activity before anything runs (`tests/test_local_run.py::test_repo_pipeline_needs_a_procedure_runner`). Parameter values passed to `run_local` are checked against the declared type. A bad value is a `PipelineError`.
+
+The `rows` value in a record is the row count of the tables of that layer after the step: bronze counts the rows of the batch, silver and gold count all rows. A notebook other than `nb_bronze_load`, `nb_silver_merge` and `nb_gold_build` reports 0. For `wh_load_ledger` the value is the number of rows the 7 twin SELECT statements returned together, not rows written to a Warehouse. A `Fail` or skipped activity has no value.
 
 ## Limits
 
 - The `parameters` block and the activity field names are written from the Microsoft Learn definition pages and the Data Factory style. They are confirmed only by an export or a Fabric run, which has not happened.
-- The interpreter supports only the activity types `TridentNotebook` and `Fail`, and a type it does not support is refused before anything runs. For expressions it supports only the two forms listed under Validator. Nested parameter paths, functions and other expression syntax are not supported: `validate` refuses nested paths and leftover `@pipeline(` or `@{` text, and a notebook parameter such as `@utcnow()` fails its step at run time.
+- The `SqlServerStoredProcedure` activity and its `linkedService` block (type `DataWarehouse`, `artifactId`, `workspaceId`) are written from the Data Factory style, not from a Learn definition page or an export. No endpoint address is in the file.
+- The interpreter supports only the activity types `TridentNotebook`, `Fail` and, with a procedure runner, `SqlServerStoredProcedure`. A type it does not support is refused before anything runs. For expressions it supports only the two forms listed under Validator. Nested parameter paths, functions and other expression syntax are not supported: `validate` refuses nested paths and leftover `@pipeline(` or `@{` text, and a notebook parameter such as `@utcnow()` fails its step at run time.
 - `step` records a `Fail` message it cannot fill in as `Failed` when it is called directly (`tests/test_pipeline.py::test_fill_text_refuses_leftovers_when_called_directly`). `run_local` refuses such a pipeline before running.
 - A dependency with several conditions is met when any one of them holds. How Fabric combines several dependencies is not tried here.
 - No schedule, timeout, retry or concurrency setting is read.
