@@ -70,8 +70,6 @@ module = [
     "test_lakehouse",
     "test_properties",
     "test_shim",
-    "test_tsql",
-    "test_warehouse",
     "conftest",
     "flow_tools",
     "item_tools",

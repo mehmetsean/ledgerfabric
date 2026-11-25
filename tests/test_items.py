@@ -42,6 +42,7 @@ def test_repo_workspace_is_clean():
         "nb_gold_build.Notebook",
         "nb_silver_merge.Notebook",
         "pl_ledger_daily.DataPipeline",
+        "wh_ledger.Warehouse",
     ]
     assert check_workspace(ROOT / "workspace") == []
 
