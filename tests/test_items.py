@@ -345,7 +345,7 @@ def test_stat_value_error_is_reported(tmp_path: Path, monkeypatch: pytest.Monkey
     def lstat(path: object, **kwargs: object) -> os.stat_result:
         if str(path).endswith(".platform"):
             raise ValueError("embedded null byte")
-        return real(path)  # type: ignore[call-overload]
+        return real(path)  # type: ignore[arg-type]
 
     monkeypatch.setattr(os, "lstat", lstat)
     assert rules(tmp_path) == [("a.Lakehouse/.platform", "unreadable")]

@@ -82,7 +82,7 @@ def test_merge_rejects_a_malformed_amount(
     spark: SparkSession, tmp_path: Path, amount: str
 ):
     tables = tmp_path / "Tables"
-    with pytest.raises(PySparkException, match="CAST_INVALID_INPUT"):
+    with pytest.raises(PySparkException, match=re.escape("CAST_INVALID_INPUT")):
         merge(spark, str(tables), [("a", amount)], 1)
     assert not tables.exists()
 

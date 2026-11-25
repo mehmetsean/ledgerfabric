@@ -32,7 +32,7 @@ The same table is on the demo pages. The pipeline definition is described in [do
 3. Run the whole flow and write the page `docs/demo/index.html`: `make demo`
 4. Run the planted failure and write `docs/demo/failure.html`: `make demo-fail` (it passes when the run exits with 1)
 
-The demo pages load nothing from outside. A browser check at desktop and phone size is run by hand with a Playwright script; it is not a make target.
+The demo pages load nothing from outside and leave out run times, so `make demo` does not change the committed pages. `tests/test_report.py` checks the committed pages for outside links and local paths. A browser check is not part of this repo.
 
 JDK 21 must be on the PATH, and the first Spark run downloads the Delta jars from Maven Central. CI runs ruff, mypy, the dash check and the tests on pull requests and on pushes to main.
 
@@ -46,7 +46,7 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The notebook cell markers are written from memory of the Fabric style, see [docs/adr/0002-notebook-source-format.md](docs/adr/0002-notebook-source-format.md).
 - The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](docs/adr/0013-local-stack-pin.md).
 - Silver `_batch_seq` can differ between load orders when a replayed row is identical (an equal hash is a no-op), so order checks compare the table columns without it. See [docs/shim.md](docs/shim.md) for the path mapping limits.
-- The pipeline `parameters` block and the `TridentNotebook` and `Fail` activity shapes are written from the Microsoft Learn definition pages and the Data Factory style; they are not confirmed by an export or by a Fabric run, see [docs/pipeline.md](docs/pipeline.md).
+- The pipeline `parameters` block and the `TridentNotebook` and `Fail` activity shapes are written from the Microsoft Learn definition pages and the Data Factory style; they are not confirmed by an export or by a Fabric run, see [docs/pipeline.md](docs/pipeline.md) and [docs/adr/0007-pipeline-json-validator.md](docs/adr/0007-pipeline-json-validator.md).
 - The bronze file hash and period scoped gold from the spec are not built.
 - Ties: the row hash breaks ties only inside one batch (the higher hash is kept). Across batches a higher sequence number with different content always wins, whatever the hash. Two loads with the same sequence number and different content keep the row loaded first. The baseline breaks ties inside a batch the same way.
 - Values are checked only by their types. An amount such as `12.5` or `12.5x` makes the cast fail and the batch is not written, so no null amount reaches silver or the trial balance. Dates are checked in the batch splitter, not in later layers.
