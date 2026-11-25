@@ -59,7 +59,6 @@ FROM_END = (
     "HAVING",
     "UNION",
     "EXCEPT",
-    "INTERSECT",
     "OPTION",
 )
 
