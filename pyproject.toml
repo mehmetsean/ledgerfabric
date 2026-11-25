@@ -13,6 +13,8 @@ license-files = ["LICENSE"]
 dependencies = [
     "pyspark==4.1.0",
     "delta-spark==4.1.0",
+    "sqlglot==30.35.0",
+    "duckdb==2.0.1",
 ]
 
 [project.optional-dependencies]
@@ -68,6 +70,8 @@ module = [
     "test_lakehouse",
     "test_properties",
     "test_shim",
+    "test_tsql",
+    "test_warehouse",
     "conftest",
     "flow_tools",
     "item_tools",

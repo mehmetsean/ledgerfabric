@@ -1,0 +1,4 @@
+CREATE TABLE dw.t (
+    a INT NOT NULL,
+    CONSTRAINT pk_t PRIMARY KEY (a)
+);
