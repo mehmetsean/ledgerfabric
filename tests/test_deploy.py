@@ -666,3 +666,15 @@ def test_hidden_item_folders_are_refused(root: Path) -> None:
     data = good()
     data["find_replace"][0]["item_name"] = ".hidden"
     assert found(check_parameters(data, root)) == [("find_replace[0]", "item_name")]
+
+
+def test_deploy_doc_lists_every_rule_and_the_real_plan() -> None:
+    doc = (ROOT / "docs" / "deploy.md").read_text(encoding="utf-8")
+    source = (ROOT / "src" / "ledgerfabric" / "deploy.py").read_text(encoding="utf-8")
+    rules = set(re.findall(r'Problem\(\s*[^,]+,\s*"(\w+)"', source))
+    assert len(rules) >= 17
+    assert [rule for rule in sorted(rules) if f"`{rule}`" not in doc] == []
+    block = doc.split("```\n")[1]
+    assert block.splitlines() == checked_plan(WORKSPACE, good(), "PPE")
+    assert "\nplan:\n" in (ROOT / "Makefile").read_text(encoding="utf-8")
+    assert "make plan" in doc
