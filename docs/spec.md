@@ -22,11 +22,11 @@ Data: synthbiz output at the same pinned commit as ledgerlake (e60de62, tag v0.2
 Repo layout follows the Fabric Git format (item folder is `{displayName}.{Type}`, each with `.platform` v2 holding `$schema`, `config.logicalId`, `metadata.type`, `metadata.displayName`):
 
 - `workspace/ledger.Lakehouse/` (.platform, metadata only; Learn says tables are not tracked in Git).
-- `workspace/nb_*.Notebook/` (.platform, `notebook-content.py`): bronze load, silver merge, gold build, quality checks, stream.
+- `workspace/nb_*.Notebook/` (.platform, `notebook-content.py`): bronze load, silver merge, gold build (built); quality checks and stream (planned).
 - `workspace/pl_ledger_daily.DataPipeline/` (.platform, `pipeline-content.json`): activities, dependsOn, parameters, failure path.
 - `workspace/wh_ledger.Warehouse/` (.platform plus schema and object `.sql` files, a database project).
-- `workspace/eh_ledger.Eventhouse/`, `kdb_events.KQLDatabase/` (DatabaseProperties.json, DatabaseSchema.kql), `qs_events.KQLQueryset/` (RealTimeQueryset.json).
-- `parameter.yml` at the root of the deploy folder (fabric-cicd: `find_replace`, `key_value_replace`).
+- Planned: `workspace/eh_ledger.Eventhouse/`, `kdb_events.KQLDatabase/` (DatabaseProperties.json, DatabaseSchema.kql), `qs_events.KQLQueryset/` (RealTimeQueryset.json).
+- Planned: `parameter.yml` at the root of the deploy folder (fabric-cicd: `find_replace`, `key_value_replace`).
 
 Layers and flow:
 
@@ -96,7 +96,7 @@ Question: for a batch sequence, how does incremental MERGE (silver and period sc
 
 ## Real-platform proof script plan (scripts/proof/run_proof.py, never run by us)
 
-Default is a dry run that prints the plan. It needs `--execute`. Credentials come from environment variables only (tenant id, client id, client secret or an Azure CLI login, capacity id). Steps: 1. create a workspace named `ledgerfabric-proof-<random hex>` on the given capacity; 2. deploy `workspace/` with fabric-cicd and `parameter.yml` for environment PROD or PPE; 3. upload the synthbiz CSV batches to OneLake files; 4. start the pipeline job (Job Scheduler API, jobType Pipeline), poll, then read activity runs; 5. query row counts through the SQL endpoint; 6. run the KQL queries; 7. write `evidence/<timestamp>/` (job status JSON, activity runs, row counts, a checklist of screenshots to take by hand); 8. in a `finally` block delete the workspace and confirm it is gone. It refuses to delete any workspace whose name lacks the prefix. Open risks: service principal access to the Fabric APIs needs a tenant setting; a capacity (trial or paid) is required; notebook jobs started by a service principal may need checking. Exact clicks go to WAITING_FOR_MEHMET.md after a check of the free options on the day. README says: nothing has run on Fabric until Mehmet runs this and commits the evidence.
+Planned: the default is a dry run that prints the plan, and a real run needs `--execute`. Credentials come from environment variables only (tenant id, client id, client secret or an Azure CLI login, capacity id). Steps: 1. create a workspace named `ledgerfabric-proof-<random hex>` on the given capacity; 2. deploy `workspace/` with fabric-cicd and `parameter.yml` for environment PROD or PPE; 3. upload the synthbiz CSV batches to OneLake files; 4. start the pipeline job (Job Scheduler API, jobType Pipeline), poll, then read activity runs; 5. query row counts through the SQL endpoint; 6. run the KQL queries; 7. write `evidence/<timestamp>/` (job status JSON, activity runs, row counts, a checklist of screenshots to take by hand); 8. in a `finally` block delete the workspace and confirm it is gone. It refuses to delete any workspace whose name lacks the prefix. Open risks: service principal access to the Fabric APIs needs a tenant setting; a capacity (trial or paid) is required; notebook jobs started by a service principal may need checking. Exact clicks go to WAITING_FOR_MEHMET.md after a check of the free options on the day. README says: nothing has run on Fabric until Mehmet runs this and commits the evidence.
 
 ## Honest limits
 
