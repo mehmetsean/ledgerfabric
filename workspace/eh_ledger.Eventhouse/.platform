@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Eventhouse",
+    "displayName": "eh_ledger",
+    "description": "Eventhouse for the synthetic ledger events"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "3e3eb1e4-8ac6-4113-9377-1a95db5db462"
+  }
+}

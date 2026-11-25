@@ -1,0 +1,33 @@
+// Not run
+
+.create-merge table ledger_events (line_id:string, je_id:string, line_no:int, period:string, account_id:string, debit_cents:long, credit_cents:long, source_type:string, event_time:datetime)
+
+.create-merge table ledger_lines (line_id:string, period:string, account_id:string, debit_cents:long, credit_cents:long, balance_cents:long, event_time:datetime)
+
+.create-or-alter table ledger_events ingestion json mapping 'ledger_events_json' ```[
+  {"column": "line_id", "Properties": {"Path": "$.line_id"}},
+  {"column": "je_id", "Properties": {"Path": "$.je_id"}},
+  {"column": "line_no", "Properties": {"Path": "$.line_no"}},
+  {"column": "period", "Properties": {"Path": "$.period"}},
+  {"column": "account_id", "Properties": {"Path": "$.account_id"}},
+  {"column": "debit_cents", "Properties": {"Path": "$.debit_cents"}},
+  {"column": "credit_cents", "Properties": {"Path": "$.credit_cents"}},
+  {"column": "source_type", "Properties": {"Path": "$.source_type"}},
+  {"column": "event_time", "Properties": {"Path": "$.event_time"}}
+]```
+
+.create-or-alter function to_ledger_lines() {
+    ledger_events
+    | extend balance_cents = debit_cents - credit_cents
+    | project line_id, period, account_id, debit_cents, credit_cents, balance_cents, event_time
+}
+
+.alter table ledger_lines policy update ```[
+  {"IsEnabled": true, "Source": "ledger_events", "Query": "to_ledger_lines()", "IsTransactional": true}
+]```
+
+.create-or-alter materialized-view ledger_lines_latest on table ledger_lines
+{
+    ledger_lines
+    | summarize take_any(*) by line_id
+}
