@@ -1,12 +1,16 @@
 import json
+import shutil
 import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
 
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from flow_tools import ROOT
-from ledgerfabric.kql import MAX_CHARS, RULES, check_script, scan
+from ledgerfabric.kql import MAX_CHARS, RULES, check_realtime, check_script, scan
 from ledgerfabric.stream import SCHEMA
 
 WORKSPACE = ROOT / "workspace"
@@ -129,6 +133,7 @@ def test_a_finding_gives_the_line_and_escapes_the_command() -> None:
 
 
 def test_the_shipped_items_are_clean_and_define_the_planned_objects() -> None:
+    assert check_realtime(WORKSPACE) == []
     problems, schema = scan(SCRIPT.read_text(encoding="utf-8"))
     assert problems == []
     assert list(schema.tables) == ["ledger_events", "ledger_lines"]
@@ -148,6 +153,194 @@ def test_the_raw_table_and_mapping_match_the_event_files() -> None:
     assert entries == [
         {"column": name, "Properties": {"Path": f"$.{name}"}} for name, _ in pairs
     ]
+
+
+def edit_json(path: Path, change: Callable[[Any], object]) -> None:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    change(data)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+QUERYSET = "qs_events.KQLQueryset/RealTimeQueryset.json"
+PROPERTIES = "kdb_events.KQLDatabase/DatabaseProperties.json"
+
+
+def tab(key: str, value: object) -> Callable[[Any], object]:
+    return lambda d: d["queryset"]["tabs"][0].update({key: value})
+
+
+def source(key: str, value: object) -> Callable[[Any], object]:
+    return lambda d: d["queryset"]["dataSources"][0].update({key: value})
+
+
+def section(key: str, value: object) -> Callable[[Any], object]:
+    return lambda d: d["queryset"].update({key: value})
+
+
+QUERYSET_BREAKS = [
+    lambda d: d.update({"queryset": []}),
+    section("version", 1),
+    section("tabs", []),
+    section("tabs", [1]),
+    section("dataSources", {}),
+    section("dataSources", [1]),
+    source("id", ""),
+    source("type", "Other"),
+    source("databaseItemId", "x"),
+    lambda d: d["queryset"]["dataSources"].append(d["queryset"]["dataSources"][0]),
+    tab("title", 1),
+    tab("dataSourceId", "x"),
+    tab("content", "nothing\n| count"),
+    tab("content", ".drop table ledger_events"),
+    tab("content", "ledger_events\n.drop table ledger_events"),
+    tab("content", "ledger_events | where (1"),
+    tab("content", "ledger_events | where a == 'x"),
+    tab("content", ""),
+    tab("content", "let x = 1;\nledger_events"),
+    lambda d: d["queryset"]["tabs"].append(d["queryset"]["tabs"][0]),
+]
+PROPERTY_BREAKS = [
+    ("databaseType", "ReadOnly"),
+    ("parentEventhouseItemId", "x"),
+    ("oneLakeCachingPeriod", "30 days"),
+    ("oneLakeStandardStoragePeriod", 30),
+]
+
+
+def broken_copy(tmp_path: Path) -> Path:
+    shutil.copytree(WORKSPACE, tmp_path / "workspace")
+    return tmp_path / "workspace"
+
+
+@pytest.mark.parametrize("change", QUERYSET_BREAKS)
+def test_each_broken_queryset_is_reported(
+    tmp_path: Path, change: Callable[[Any], object]
+) -> None:
+    root = broken_copy(tmp_path)
+    edit_json(root / QUERYSET, change)
+    assert {p.rule for p in check_realtime(root)} == {"queryset"}
+
+
+@pytest.mark.parametrize(("key", "value"), PROPERTY_BREAKS)
+def test_each_broken_database_property_is_reported(
+    tmp_path: Path, key: str, value: object
+) -> None:
+    root = broken_copy(tmp_path)
+    edit_json(root / PROPERTIES, lambda d: d.update({key: value}))
+    assert [p.rule for p in check_realtime(root)] == ["properties"]
+
+
+@pytest.mark.parametrize(
+    ("name", "content"),
+    [
+        (QUERYSET, b"{"),
+        (QUERYSET, b'{"queryset": 1, "queryset": 2}'),
+        (PROPERTIES, b"[]"),
+        (PROPERTIES, b"\xff"),
+        ("eh_ledger.Eventhouse/EventhouseProperties.json", b"[" * 20000),
+        ("eh_ledger.Eventhouse/.platform", b"{}"),
+        ("kdb_events.KQLDatabase/DatabaseSchema.kql", b"\xff"),
+        (QUERYSET, None),
+    ],
+)
+def test_unreadable_item_files_are_reported(
+    tmp_path: Path, name: str, content: bytes | None
+) -> None:
+    root = broken_copy(tmp_path)
+    if content is None:
+        (root / name).unlink()
+    else:
+        (root / name).write_bytes(content)
+    found = check_realtime(root)
+    assert [(p.rule, p.path) for p in found] == [("file", name)]
+
+
+def test_a_missing_or_doubled_item_is_reported(tmp_path: Path) -> None:
+    root = broken_copy(tmp_path)
+    shutil.copytree(root / "eh_ledger.Eventhouse", root / "two.Eventhouse")
+    shutil.rmtree(root / "qs_events.KQLQueryset")
+    assert [(p.path, p.message) for p in check_realtime(root)] == [
+        ("*.Eventhouse", "needs exactly one folder, found 2"),
+        ("*.KQLQueryset", "needs exactly one folder, found 0"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "name", ["notes.txt", "DatabaseSchema.KQL.bak", ".DS_Store", "more"]
+)
+def test_an_unexpected_file_in_an_item_is_reported(tmp_path: Path, name: str) -> None:
+    root = broken_copy(tmp_path)
+    (root / "kdb_events.KQLDatabase" / name).write_text("x", encoding="utf-8")
+    found = check_realtime(root)
+    assert [(p.path, p.message) for p in found] == [
+        (f"kdb_events.KQLDatabase/{name}", "unexpected file")
+    ]
+
+
+def test_a_linked_item_folder_and_a_linked_file_are_reported(tmp_path: Path) -> None:
+    root = broken_copy(tmp_path)
+    house = root / "eh_ledger.Eventhouse"
+    house.rename(tmp_path / "away")
+    house.symlink_to(tmp_path / "away")
+    assert [p.message for p in check_realtime(root)] == ["the folder is a link"]
+    house.unlink()
+    (tmp_path / "away").rename(house)
+    script = root / "kdb_events.KQLDatabase" / "DatabaseSchema.kql"
+    script.rename(tmp_path / "script")
+    script.symlink_to(tmp_path / "script")
+    assert [p.rule for p in check_realtime(root)] == ["file"]
+
+
+def test_an_item_that_is_not_a_folder_is_reported(tmp_path: Path) -> None:
+    root = broken_copy(tmp_path)
+    shutil.rmtree(root / "eh_ledger.Eventhouse")
+    (root / "eh_ledger.Eventhouse").write_text("x", encoding="utf-8")
+    found = check_realtime(root)
+    assert [p.message for p in found] == ["cannot list the folder"]
+
+
+def test_a_hostile_folder_name_is_escaped(tmp_path: Path) -> None:
+    root = broken_copy(tmp_path)
+    (root / "eh_ledger.Eventhouse").rename(root / "a\x1b[2J.Eventhouse")
+    (root / "a\x1b[2J.Eventhouse" / "EventhouseProperties.json").write_text("[")
+    found = check_realtime(root)
+    assert found[0].path == "a\\x1b[2J.Eventhouse/EventhouseProperties.json"
+
+
+@st.composite
+def command_runs(draw: st.DrawFn) -> tuple[str, list[str]]:
+    tables: dict[str, set[str]] = {}
+    lines, expected = [], []
+    names = st.sampled_from("tu")
+    columns = st.sampled_from("ab")
+    for make in draw(st.lists(st.booleans(), max_size=8)):
+        name = draw(names)
+        if make:
+            made = draw(st.sets(columns, min_size=1))
+            body = ", ".join(f"{c}:long" for c in sorted(made))
+            lines.append(f".create-merge table {name} ({body})")
+            if name in tables:
+                expected.append("duplicate")
+            else:
+                tables[name] = made
+        else:
+            column = draw(columns)
+            lines.append(f".alter column {name}.{column} policy encoding type='x'")
+            if column not in tables.get(name, set()):
+                expected.append("reference")
+    return "\n".join(lines), expected
+
+
+@settings(max_examples=200, deadline=None)
+@given(case=command_runs())
+def test_the_checker_agrees_with_a_simple_model(case: tuple[str, list[str]]) -> None:
+    text, expected = case
+    assert rules(text) == expected
+
+
+def test_every_rule_has_a_broken_case() -> None:
+    covered = {rule for rule, _ in BROKEN} | {"queryset", "properties"}
+    assert covered == set(RULES)
 
 
 PIECES = [".create-merge table ", ".alter table t policy update ", "t", "u", " "]

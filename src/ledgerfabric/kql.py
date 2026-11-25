@@ -2,10 +2,11 @@ import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from ledgerfabric.items import Problem, no_duplicates
-from ledgerfabric.pipeline import clean
+from ledgerfabric.pipeline import PipelineError, clean, read_file
 
 RULES = [
     "file",
@@ -283,3 +284,149 @@ def scan(text: str, path: str = "DatabaseSchema.kql") -> tuple[list[Problem], Sc
 
 def check_script(text: str) -> list[Problem]:
     return scan(text)[0]
+
+
+def query_problem(content: str, schema: Schema) -> str:
+    try:
+        _, masked = mask(content)
+    except KqlError as error:
+        return str(error)
+    if re.search(r"^[ \t]*\.", masked, re.MULTILINE):
+        return "a query must not hold a management command"
+    if not balanced(masked):
+        return "brackets do not match"
+    first = re.match(r"\s*(\w+)", masked)
+    if not first or not schema.defines(first[1]):
+        return "a query must start with a table, view or function of the script"
+    return ""
+
+
+def objects(value: object) -> list[dict[str, Any]]:
+    if isinstance(value, list) and all(isinstance(v, dict) for v in value):
+        return value
+    return []
+
+
+def queryset_problems(data: dict[str, Any], schema: Schema, database: str) -> list[str]:
+    body = data.get("queryset")
+    if not isinstance(body, dict):
+        return ["queryset must be an object"]
+    sources, tabs = objects(body.get("dataSources")), objects(body.get("tabs"))
+    if not isinstance(body.get("version"), str) or not sources or not tabs:
+        return ["queryset needs a version, data sources and tabs"]
+    found, ids = [], []
+    for source in sources:
+        ids.append(source.get("id"))
+        if not isinstance(ids[-1], str) or not ids[-1] or ids.count(ids[-1]) > 1:
+            found.append("a data source id is empty or repeated")
+        if source.get("type") not in ("Fabric", "AzureDataExplorer"):
+            found.append("a data source type is unknown")
+        elif source["type"] == "Fabric" and source.get("databaseItemId") != database:
+            found.append("databaseItemId is not the id of the database item")
+    seen: list[str] = []
+    for tab in tabs:
+        values = [tab.get(k) for k in ("id", "title", "content", "dataSourceId")]
+        if not all(isinstance(v, str) for v in values):
+            found.append("a tab needs id, title, content and dataSourceId texts")
+            continue
+        seen.append(tab["id"])
+        if seen.count(tab["id"]) > 1:
+            found.append("a tab id is repeated")
+        if tab["dataSourceId"] not in ids:
+            found.append("a tab names an unknown data source")
+        problem = query_problem(tab["content"], schema)
+        if problem:
+            found.append(f"tab {clean(tab['title'], 80)}: {problem}")
+    return found
+
+
+def property_problems(data: dict[str, Any], eventhouse: str) -> list[str]:
+    found = []
+    if data.get("databaseType") != "ReadWrite":
+        found.append("databaseType must be ReadWrite")
+    if data.get("parentEventhouseItemId") != eventhouse:
+        found.append("parentEventhouseItemId is not the id of the Eventhouse item")
+    for key in ("oneLakeCachingPeriod", "oneLakeStandardStoragePeriod"):
+        value = data.get(key, "P1D")
+        if not isinstance(value, str) or not re.fullmatch("P[0-9]{1,6}D", value):
+            found.append(f"{key} must look like P30D")
+    return found
+
+
+def read_text(root: Path, name: str) -> str:
+    try:
+        return read_file(root / name, name, MAX_CHARS).decode("utf-8")
+    except (PipelineError, UnicodeDecodeError) as error:
+        raise KqlError("file", clean(str(error), 200)) from error
+
+
+def read_object(root: Path, name: str) -> dict[str, Any]:
+    text = read_text(root, name)
+    try:
+        data = json.loads(text, object_pairs_hook=no_duplicates)
+    except (ValueError, RecursionError) as error:
+        raise KqlError("file", "not valid JSON") from error
+    if not isinstance(data, dict):
+        raise KqlError("file", "must be a JSON object")
+    return data
+
+
+def logical_id(root: Path, folder: str) -> str:
+    config = read_object(root, f"{folder}/.platform").get("config")
+    value = config.get("logicalId") if isinstance(config, dict) else None
+    if not isinstance(value, str):
+        raise KqlError("file", "no config.logicalId")
+    return value
+
+
+def extra_files(root: Path, folder: str, expected: set[str]) -> list[Problem]:
+    if (root / folder).is_symlink():
+        return [Problem(clean(folder), "file", "the folder is a link")]
+    try:
+        names = sorted(p.name for p in (root / folder).iterdir())
+    except OSError:
+        return [Problem(clean(folder), "file", "cannot list the folder")]
+    return [
+        Problem(clean(f"{folder}/{name}"), "file", "unexpected file")
+        for name in names
+        if name not in {".platform", *expected}
+    ]
+
+
+def check_realtime(root: Path) -> list[Problem]:
+    folders, problems = [], []
+    for kind, expected in ITEM_FILES.items():
+        found = sorted(p.name for p in root.glob(f"*.{kind}"))
+        if len(found) != 1:
+            text = f"needs exactly one folder, found {len(found)}"
+            problems.append(Problem(f"*.{kind}", "file", text))
+        for folder in found:
+            problems += extra_files(root, folder, expected)
+        folders += found[:1]
+    if problems:
+        return problems
+    house, database, queryset = folders
+    name = f"{house}/EventhouseProperties.json"
+    try:
+        read_object(root, name)
+        name = f"{house}/.platform"
+        house_id = logical_id(root, house)
+        name = f"{database}/.platform"
+        database_id = logical_id(root, database)
+        name = f"{database}/DatabaseSchema.kql"
+        problems, schema = scan(read_text(root, name), clean(name))
+        name = f"{database}/DatabaseProperties.json"
+        properties = read_object(root, name)
+        problems += [
+            Problem(clean(name), "properties", m)
+            for m in property_problems(properties, house_id)
+        ]
+        name = f"{queryset}/RealTimeQueryset.json"
+        data = read_object(root, name)
+        problems += [
+            Problem(clean(name), "queryset", m)
+            for m in queryset_problems(data, schema, database_id)
+        ]
+    except KqlError as error:
+        problems.append(Problem(clean(name), error.rule, str(error)))
+    return problems
