@@ -1,0 +1,51 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ledgerfabric"
+dynamic = ["version"]
+description = "A finance ledger flow laid out as Microsoft Fabric Git item folders, with the parts that can run on a laptop checked there."
+readme = "README.md"
+requires-python = ">=3.13"
+license = "LicenseRef-Proprietary"
+license-files = ["LICENSE"]
+dependencies = [
+    "pyspark==4.1.0",
+    "delta-spark==4.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-cov==7.1.0",
+    "hypothesis==6.170.17",
+    "ruff==0.17.6",
+    "mypy==2.4.1",
+    "synthbiz @ git+https://github.com/mehmetsean/synthbiz@e60de623bba11135dac1794a8e883bcc9b02face",
+]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.hatch.version]
+path = "src/ledgerfabric/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ledgerfabric"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--cov=ledgerfabric --cov-branch --cov-fail-under=90 --cov-report=term-missing"
+
+[tool.ruff]
+line-length = 88
+extend-exclude = ["docs", "*.md", "workspace"]
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
