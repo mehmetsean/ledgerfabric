@@ -1,0 +1,50 @@
+import json
+from pathlib import Path
+from typing import Any
+
+from pyspark.sql import SparkSession
+
+from ledgerfabric.pipeline import PipelineError, Runner
+from ledgerfabric.shim import run_notebook
+
+LAYERS = {
+    "nb_bronze_load": "bronze_",
+    "nb_silver_merge": "silver_",
+    "nb_gold_build": "gold_",
+}
+
+
+def notebook_folders(workspace: Path) -> dict[str, Path]:
+    found = {}
+    for folder in sorted(workspace.glob("*.Notebook")):
+        data = json.loads((folder / ".platform").read_text(encoding="utf-8"))
+        found[data["config"]["logicalId"]] = folder
+    return found
+
+
+def count_rows(
+    spark: SparkSession, root: Path, prefix: str, batch_id: str | None
+) -> int:
+    total = 0
+    for folder in sorted((root / "Tables").glob(prefix + "*")):
+        frame = spark.read.format("delta").load(str(folder))
+        if prefix == "bronze_" and batch_id is not None:
+            frame = frame.filter(frame["_batch_id"] == batch_id)
+        total += frame.count()
+    return total
+
+
+def make_runner(workspace: Path, root: Path, spark: SparkSession) -> Runner:
+    folders = notebook_folders(workspace)
+
+    def run(notebook_id: str, params: dict[str, Any]) -> int:
+        folder = folders.get(notebook_id)
+        if folder is None:
+            raise PipelineError(f"no notebook with id {notebook_id} in the workspace")
+        run_notebook(folder, root, spark, params)
+        prefix = LAYERS.get(folder.name.removesuffix(".Notebook"))
+        if prefix is None:
+            return 0
+        return count_rows(spark, root, prefix, params.get("batch_id"))
+
+    return run
