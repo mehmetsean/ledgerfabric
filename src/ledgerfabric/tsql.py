@@ -1,12 +1,15 @@
 import re
+from bisect import bisect_left
 from dataclasses import dataclass
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import SqlglotError
+from sqlglot.errors import ErrorLevel, SqlglotError
 
-MAX_CHARS = 2_000_000
-WORD = r"[A-Za-z_][A-Za-z0-9_]*"
+from ledgerfabric.pipeline import clean
+
+MAX_CHARS = 200_000
+MARK = "qid_"
 
 SIMPLE_RULES: dict[str, tuple[str, str]] = {
     "trigger": (
@@ -25,15 +28,39 @@ SIMPLE_RULES: dict[str, tuple[str, str]] = {
         "SET TRANSACTION ISOLATION LEVEL is not supported",
     ),
     "create_user": (r"\bCREATE\s+USER\b", "CREATE USER is not supported"),
-    "vector_type": (r"\bVECTOR\s*\(", "the vector type is not supported"),
+    "vector_type": (
+        rf"\b(?:{MARK})?VECTOR\s*\(",
+        "the vector type is not supported",
+    ),
 }
-CONSTRAINT = re.compile(
-    r"\bPRIMARY\s+KEY\b|\bFOREIGN\s+KEY\b|\bUNIQUE\s*(?:(?:NON)?CLUSTERED\s*)?(?=\()"
+RECURSIVE = ("recursive_query", "recursive queries are not supported")
+ENFORCED = (
+    "enforced_constraint",
+    "primary key, unique and foreign key need NOT ENFORCED",
 )
-NOT_ENFORCED = re.compile(r"\bNOT\s+ENFORCED\b")
-CTE = re.compile(rf"\b({WORD})\s*(?:\([^()]*\))?\s*AS\s*\(", re.IGNORECASE)
-TOKEN = re.compile(
-    r"--[^\n]*|/\*|'(?:[^']|'')*'|\[([^\]]*)\]|\"([^\"]*)\"",
+RULE_NAMES = sorted([*SIMPLE_RULES, RECURSIVE[0], ENFORCED[0]])
+
+QUOTED = re.compile(r"--[^\n]*|/\*|'(?:[^']|'')*'|\[([^\]\[]*)\]|\"([^\"]*)\"")
+PIECE = re.compile(r"[(),;]|[A-Za-z_@#][\w@#$]*")
+KEY_PIECE = re.compile(
+    r"(?P<open>\()|(?P<close>\))|(?P<end>[,;])"
+    r"|(?P<off>\bNOT\s+ENFORCED\b)"
+    r"|(?P<key>\bPRIMARY\s+KEY\b|\bFOREIGN\s+KEY\b"
+    r"|\bUNIQUE\b(?!\s+(?:(?:NON)?CLUSTERED\s+)?INDEX\b)"
+    r"|\bREFERENCES\s+(?!(?:ON|TO)\b)\w)",
+    re.IGNORECASE,
+)
+TABLE_NEXT = ("FROM", "JOIN", "APPLY", "USING")
+FROM_END = (
+    "SELECT",
+    "WHERE",
+    "GROUP",
+    "ORDER",
+    "HAVING",
+    "UNION",
+    "EXCEPT",
+    "INTERSECT",
+    "OPTION",
 )
 
 
@@ -48,6 +75,13 @@ class Finding:
     message: str
 
 
+@dataclass
+class Frame:
+    owner: str
+    name: str | None
+    in_from: bool = False
+
+
 def blank(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)
 
@@ -56,7 +90,7 @@ def strip_comments_and_strings(text: str) -> str:
     out: list[str] = []
     pos = 0
     while pos < len(text):
-        match = TOKEN.search(text, pos)
+        match = QUOTED.search(text, pos)
         if match is None:
             out.append(text[pos:])
             break
@@ -67,13 +101,11 @@ def strip_comments_and_strings(text: str) -> str:
             out.append(blank(text[match.start() : end]))
             pos = end
             continue
-        if token.startswith("--"):
-            out.append(" " * len(token))
-        elif token.startswith("'"):
+        if token.startswith(("--", "'")):
             out.append(blank(token))
         else:
             name = match.group(1) if match.group(1) is not None else match.group(2)
-            out.append("q_" + re.sub(r"[^\w\n]", "_", name))
+            out.append(f" {MARK}" + re.sub(r"[^\w\n]", "_", name) + " ")
         pos = match.end()
     return "".join(out)
 
@@ -93,80 +125,96 @@ def block_end(text: str, pos: int) -> int:
     return pos
 
 
-def line_of(text: str, index: int) -> int:
-    return text.count("\n", 0, index) + 1
+def plain(word: str) -> str:
+    return word.upper().removeprefix(MARK.upper())
 
 
-def body_after(text: str, start: int) -> str:
-    depth = 1
-    pos = start
-    while pos < len(text) and depth:
-        if text[pos] == "(":
-            depth += 1
-        elif text[pos] == ")":
-            depth -= 1
-        pos += 1
-    return text[start:pos]
+def cte_name(before: str, last: str, closed: str) -> str | None:
+    if last != "AS":
+        return None
+    name = closed if before == ")" else before
+    return name if re.fullmatch(r"[\w@#$]+", name) else None
 
 
-def clause_after(text: str, start: int) -> str:
+def recursive_spots(bare: str) -> list[int]:
+    found = []
+    frames = [Frame("", None)]
+    names: dict[str, int] = {}
+    before, last, closed = "", "", ""
+    expect = False
+    for match in PIECE.finditer(bare):
+        word = plain(match.group(0))
+        top = frames[-1]
+        if word == "(":
+            name = cte_name(before, last, closed)
+            frames.append(Frame(last, name))
+            if name is not None:
+                names[name] = names.get(name, 0) + 1
+            expect = False
+        elif word == ")":
+            if len(frames) > 1:
+                gone = frames.pop()
+                closed = gone.owner
+                if gone.name is not None:
+                    names[gone.name] -= 1
+            expect = False
+        elif word == ";":
+            frames = [Frame("", None)]
+            names = {}
+            expect = False
+        elif word == ",":
+            expect = top.in_from
+        else:
+            dotted = bare[match.end() : match.end() + 1] == "."
+            if expect and names.get(word, 0) > 0 and not dotted:
+                found.append(match.start())
+            expect = word in TABLE_NEXT
+            if word == "FROM":
+                top.in_from = True
+            elif word in FROM_END:
+                top.in_from = False
+        before, last = last, word
+    return found
+
+
+def constraint_spots(bare: str) -> list[int]:
+    found = []
+    waiting: list[tuple[int, int]] = []
     depth = 0
-    pos = start
-    while pos < len(text):
-        char = text[pos]
-        if char == "(":
+    for match in KEY_PIECE.finditer(bare):
+        kind = match.lastgroup
+        if kind == "open":
             depth += 1
-        elif char == ")":
-            depth -= 1
-            if depth < 0:
-                break
-        elif char in ",;" and depth == 0:
-            break
-        pos += 1
-    return text[start:pos]
-
-
-def recursive_findings(clean: str) -> list[Finding]:
-    found = []
-    for match in CTE.finditer(clean):
-        name = match.group(1)
-        body = body_after(clean, match.end())
-        if re.search(rf"\b(?:FROM|JOIN)\s+{re.escape(name)}\b", body, re.IGNORECASE):
-            found.append(
-                Finding(
-                    line_of(clean, match.start()),
-                    "recursive_query",
-                    "recursive queries are not supported",
-                )
-            )
-    return found
-
-
-def constraint_findings(clean: str) -> list[Finding]:
-    found = []
-    for match in CONSTRAINT.finditer(clean.upper()):
-        clause = clause_after(clean.upper(), match.end())
-        if not NOT_ENFORCED.search(clause):
-            found.append(
-                Finding(
-                    line_of(clean, match.start()),
-                    "enforced_constraint",
-                    "primary key, unique and foreign key need NOT ENFORCED",
-                )
-            )
-    return found
+            continue
+        if kind == "key":
+            waiting.append((depth, match.start()))
+            continue
+        if kind == "close":
+            depth = max(depth - 1, 0)
+            limit = depth + 1
+        elif kind == "off":
+            while waiting and waiting[-1][0] == depth:
+                waiting.pop()
+            continue
+        else:
+            limit = depth if match.group(0) == "," else 0
+            depth = depth if match.group(0) == "," else 0
+        while waiting and waiting[-1][0] >= limit:
+            found.append(waiting.pop()[1])
+    return found + [pos for _, pos in waiting]
 
 
 def lint(text: str) -> list[Finding]:
     if len(text) > MAX_CHARS:
         raise TsqlError(f"text is over {MAX_CHARS} characters")
-    clean = strip_comments_and_strings(text)
-    found = []
+    bare = strip_comments_and_strings(text)
+    breaks = [match.start() for match in re.finditer("\n", bare)]
+    spots = [(pos, *RECURSIVE) for pos in recursive_spots(bare)]
+    spots += [(pos, *ENFORCED) for pos in constraint_spots(bare)]
     for rule, (pattern, message) in SIMPLE_RULES.items():
-        for match in re.finditer(pattern, clean, re.IGNORECASE):
-            found.append(Finding(line_of(clean, match.start()), rule, message))
-    found.extend(recursive_findings(clean))
-    found.extend(constraint_findings(clean))
+        for match in re.finditer(pattern, bare, re.IGNORECASE):
+            spots.append((match.start(), rule, message))
+    found = {Finding(bisect_left(breaks, pos) + 1, *rest) for pos, *rest in spots}
     return sorted(found)
 
 
@@ -175,9 +223,11 @@ def parse(text: str) -> list[exp.Expr]:
         raise TsqlError(f"text is over {MAX_CHARS} characters")
     try:
         trees = sqlglot.parse(text, read="tsql")
+    except RecursionError as error:
+        raise TsqlError("cannot parse: nested too deep") from error
     except SqlglotError as error:
-        first = str(error).strip().splitlines()[0][:200]
-        raise TsqlError(f"cannot parse: {first}") from error
+        first = (str(error).strip().splitlines() or [""])[0]
+        raise TsqlError(f"cannot parse: {clean(first, 200)}") from error
     return [tree for tree in trees if tree is not None]
 
 
@@ -192,4 +242,11 @@ def to_duckdb(text: str) -> str:
     trees = parse(text)
     if len(trees) != 1 or not isinstance(trees[0], exp.Select | exp.Union):
         raise TsqlError("the twin must be one SELECT statement")
-    return strip_catalog(trees[0]).sql(dialect="duckdb")
+    if trees[0].find(exp.Into) is not None:
+        raise TsqlError("the twin must not use SELECT INTO")
+    tree = strip_catalog(trees[0])
+    try:
+        return tree.sql(dialect="duckdb", unsupported_level=ErrorLevel.RAISE)
+    except SqlglotError as error:
+        first = (str(error).strip().splitlines() or [""])[0]
+        raise TsqlError(f"cannot translate: {clean(first, 200)}") from error
