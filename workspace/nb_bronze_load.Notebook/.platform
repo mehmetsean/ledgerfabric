@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "nb_bronze_load",
+    "description": "Append one batch of csv files to the bronze Delta tables"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "c7d91a64-82fb-4e35-a0b6-1e5f3c9d2a48"
+  }
+}

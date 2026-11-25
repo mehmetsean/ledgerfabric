@@ -1,0 +1,37 @@
+# ledgerfabric
+
+Status: early build. Built today: the project scaffold, the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, the item folder checker (`ledgerfabric.items`) with its tests, and two first items in `workspace/`: a lakehouse item (`ledger.Lakehouse`) and a bronze load notebook (`nb_bronze_load.Notebook`). Everything else is planned. The planned design is in [docs/spec.md](docs/spec.md).
+
+ledgerfabric is planned to be one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git, with every part that can be checked on a laptop checked there, and every part that cannot written, linted and marked "not run".
+
+Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
+
+## What ran locally
+
+- Nothing has run on Microsoft Fabric.
+- On this Mac (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack and the item folder checker on the two items in `workspace/`.
+- The notebook `nb_bronze_load` has not run anywhere. It needs the local shim, which is planned.
+
+## Check what exists today
+
+1. Install: `make setup`
+2. Run the checks: `make all`
+
+JDK 21 must be on the PATH, and the first Spark run downloads the Delta jars from Maven Central. CI runs ruff, mypy, the dash check and the tests on pull requests and on pushes to main.
+
+To check the item folders by hand: `.venv/bin/python -c "from pathlib import Path; from ledgerfabric.items import check_workspace; print(check_workspace(Path('workspace')))"` prints `[]`.
+
+## Limits
+
+- The item checker follows the Microsoft Learn pages listed in [docs/adr/0001-item-layout-checker.md](docs/adr/0001-item-layout-checker.md). It has not been compared with a real export. The Warehouse folder layout is checked only loosely, and folders that hold items are not supported.
+- The notebook cell markers are written from memory of the Fabric style, see [docs/adr/0002-notebook-source-format.md](docs/adr/0002-notebook-source-format.md).
+- The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](docs/adr/0013-local-stack-pin.md).
+- All data is synthetic. See [DATA.md](DATA.md).
+
+Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.
+
+## License
+
+All rights reserved. You may view the code and run it to evaluate it. Commercial use needs a paid license from Mehmet Tuzunkan: https://www.linkedin.com/in/mstuzunkan
+
+Outside code contributions are not accepted. Bug reports by issue are fine. Third-party parts keep their own licenses, listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

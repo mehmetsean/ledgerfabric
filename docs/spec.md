@@ -1,6 +1,6 @@
 # ledgerfabric spec (v0.1)
 
-Status: specification only. No code exists yet. Every sentence below describes planned behavior. Nothing has run on Microsoft Fabric. K item: MARKET is skipped, the reason to build it is the skills showcase. Name checked: no GitHub repo mehmetsean/ledgerfabric exists (checked 2026-11-25).
+Status: early build. Built: the scaffold, the environment pin test, the synthbiz fixture, the item folder checker (`ledgerfabric.items`), and two first items (a lakehouse and a bronze load notebook). Everything else below is planned behavior. Nothing has run on Microsoft Fabric.
 
 ## Problem
 
@@ -36,7 +36,7 @@ Layers and flow:
 4. Real time: Spark Structured Streaming reads event files (generated from synthbiz journal lines, with duplicates and late events) into Delta with a watermark and an idempotent MERGE in `foreachBatch`. KQL: `DatabaseSchema.kql` (table, ingestion mapping, update policy, function, materialized view) and queryset queries over the same events.
 5. Operations: data quality checks as code, table maintenance (`OPTIMIZE`, `VACUUM`), workspace role assignments as JSON for the REST API, Warehouse row level security (inline table-valued function plus `CREATE SECURITY POLICY`), OneLake data access roles file, monitoring notes with a small script over pipeline run output.
 6. Local shim (`ledgerfabric.shim`): a Spark session with Delta, table paths `Tables/<name>` mapped to a local warehouse folder, a parameter cell reader, no `notebookutils` beyond what the notebooks call (listed in docs/shim.md). Notebooks must run unchanged in both places.
-7. Local runtime: Python 3.13 (same as Fabric Runtime 2.0), JDK 21, uv. Spark and Delta: first try pyspark and delta-spark 4.1.x (Runtime 2.0 is Spark 4.1, Delta 4.2); fall back to pyspark 4.0.1 and delta-spark 4.0.0, which run with JDK 21 in ledgerlake today. The pin is chosen in PR 1 and a test asserts it.
+7. Local runtime: Python 3.13 (same as Fabric Runtime 2.0), JDK 21, uv. Spark and Delta: pyspark 4.1.0 and delta-spark 4.1.0 on Python 3.13 and JDK 21 (Runtime 2.0 is Spark 4.1, Delta 4.2). A test asserts the pin and runs a Delta MERGE on it. See docs/adr/0013-local-stack-pin.md.
 
 ## Non-goals
 
@@ -48,7 +48,7 @@ Layers and flow:
 
 ## Design choices (ADR list, docs/adr)
 
-1. Item layout from the Git source format page; a checker enforces it (logicalId is a GUID and unique, directory equals `{displayName}.{type}`, `type` is case sensitive, required files per type, no `item.metadata.json` next to `.platform`, path under 250 characters, files under 25 MB). Trade-off: the Learn text names the files for notebooks, pipelines, Eventhouse and KQL database, but the Warehouse folder layout is shown only as a screenshot. The checker is strict where the page is explicit and lenient for Warehouse (needs `.platform` and `.sql` files). PR 4 and the proof run confirm it against a real export.
+1. Item layout from the Git source format page; a checker enforces it (logicalId is a GUID and unique, directory equals `{displayName}.{type}`, `type` is case sensitive, required files per type, no `item.metadata.json` next to `.platform`, path under 250 characters, files under 25 MB). Trade-off: the Learn text names the files for notebooks, pipelines, Eventhouse and KQL database, but the Warehouse folder layout is shown only as a screenshot. The checker is strict where the page is explicit and lenient for Warehouse (needs `.platform` and `.sql` files). A real export and the proof run are planned to confirm it.
 2. Notebooks stored as `notebook-content.py`, not `.ipynb`, as Fabric does. The cell marker format is checked against current docs and a real export at build time; the parser is small and the checker reports unknown markers instead of guessing.
 3. Delta incremental load: MERGE on business key with hash condition, versus full reload of silver and gold (the benchmark baseline), versus append and deduplicate on read. Chosen MERGE. Trade-off: shuffle join cost; may lose to full reload at laptop size, published either way.
 4. Gold lives in the Lakehouse; the Warehouse reads it. Alternative: build gold in the Warehouse only. Chosen split because it shows both engines and the SQL analytics endpoint path, at the cost of two copies of gold. A test compares both.
@@ -93,7 +93,6 @@ Question: for a batch sequence, how does incremental MERGE (silver and period sc
 7. Operations: quality checks, maintenance, role assignment JSON, row level security SQL, data access roles file, monitoring script and notes. Tests: mutation test per check, lint of security SQL. About 700 lines.
 8. Proof script, README with numbers and limits, reproduce script, benchmark results, THIRD_PARTY_NOTICES. Tests: proof script dry run, README number check. About 500 lines.
 
-The acceptance reviewer reads this spec once before PR 3 and main once at the end.
 
 ## Real-platform proof script plan (scripts/proof/run_proof.py, never run by us)
 
@@ -101,7 +100,7 @@ Default is a dry run that prints the plan. It needs `--execute`. Credentials com
 
 ## Honest limits
 
-- Nothing ran on a real Fabric workspace. Fabric Runtime 2.0 (Spark 4.1, Delta 4.2, Java 21, Python 3.13) differs from the local pins unless PR 1 manages to pin the same line.
+- Nothing ran on a real Fabric workspace. Fabric Runtime 2.0 (Spark 4.1, Delta 4.2, Java 21, Python 3.13) differs from the local pins: the Spark line is the same (4.1), the local Delta version is 4.1.0 and not 4.2.
 - No local T-SQL engine for the Fabric dialect, no Kusto emulator: the Kusto emulator page says ARM processors are not supported, the image is several GB and wants 4 GB memory. So T-SQL is linted, parsed and partly run in DuckDB (a different dialect), and KQL is checked structurally only. Both are marked "not run".
 - Several Learn features are preview (Warehouse Git integration, Warehouse deployment pipelines, OneLake data access roles) and may change.
 - The pipeline `parameters` block and the schedule file format are not in the Learn definition table I read; they come from the ADF style schema and the fabric-cicd example, and are confirmed only by the proof run or a real export.
