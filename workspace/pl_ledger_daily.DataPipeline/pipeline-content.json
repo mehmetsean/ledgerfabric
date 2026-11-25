@@ -1,0 +1,132 @@
+{
+  "properties": {
+    "parameters": {
+      "batch_id": {
+        "type": "string",
+        "defaultValue": "batch_001_2025-01"
+      },
+      "environment": {
+        "type": "string",
+        "defaultValue": "DEV"
+      }
+    },
+    "activities": [
+      {
+        "name": "nb_bronze_load",
+        "type": "TridentNotebook",
+        "dependsOn": [],
+        "typeProperties": {
+          "notebookId": "c7d91a64-82fb-4e35-a0b6-1e5f3c9d2a48",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "parameters": {
+            "batch_id": {
+              "value": {
+                "value": "@pipeline().parameters.batch_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "nb_silver_merge",
+        "type": "TridentNotebook",
+        "dependsOn": [
+          {
+            "activity": "nb_bronze_load",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "notebookId": "528517af-e3e5-4fe3-b0cb-82817987c1dc",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "parameters": {
+            "batch_id": {
+              "value": {
+                "value": "@pipeline().parameters.batch_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "nb_gold_build",
+        "type": "TridentNotebook",
+        "dependsOn": [
+          {
+            "activity": "nb_silver_merge",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "notebookId": "2ca75736-96ad-48de-8939-aeef1b91e51f",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "parameters": {
+            "batch_id": {
+              "value": {
+                "value": "@pipeline().parameters.batch_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
+        "name": "fail_bronze",
+        "type": "Fail",
+        "dependsOn": [
+          {
+            "activity": "nb_bronze_load",
+            "dependencyConditions": [
+              "Failed"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "message": "Step nb_bronze_load failed for batch @{pipeline().parameters.batch_id}",
+          "errorCode": "LF_BRONZE"
+        }
+      },
+      {
+        "name": "fail_silver",
+        "type": "Fail",
+        "dependsOn": [
+          {
+            "activity": "nb_silver_merge",
+            "dependencyConditions": [
+              "Failed"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "message": "Step nb_silver_merge failed for batch @{pipeline().parameters.batch_id}",
+          "errorCode": "LF_SILVER"
+        }
+      },
+      {
+        "name": "fail_gold",
+        "type": "Fail",
+        "dependsOn": [
+          {
+            "activity": "nb_gold_build",
+            "dependencyConditions": [
+              "Failed"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "message": "Step nb_gold_build failed for batch @{pipeline().parameters.batch_id}",
+          "errorCode": "LF_GOLD"
+        }
+      }
+    ]
+  }
+}
