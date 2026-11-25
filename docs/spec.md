@@ -1,6 +1,6 @@
 # ledgerfabric spec (v0.1)
 
-Status: early build. Built: the scaffold, the environment pin test, the synthbiz fixture, the item folder checker (`ledgerfabric.items`), and two first items (a lakehouse and a bronze load notebook). Everything else below is planned behavior. Nothing has run on Microsoft Fabric.
+Status: early build. Built: the scaffold, the environment pin test, the synthbiz fixture, the item folder checker (`ledgerfabric.items`), the local shim (`ledgerfabric.shim`, docs/shim.md), the batch splitter (`ledgerfabric.batches`), the silver MERGE, schema check and gold builder (`ledgerfabric.lakehouse`), three notebooks (bronze load, silver merge, gold build) and the benchmark script with its baseline. Not built in the lakehouse layer: the file hash column in bronze, period scoped gold (gold is rebuilt in full from silver after each batch), the partitioned `journal_lines` table. Everything else below is planned behavior. Nothing has run on Microsoft Fabric.
 
 ## Problem
 

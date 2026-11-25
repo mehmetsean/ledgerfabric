@@ -200,7 +200,10 @@ def test_gold_by_hand(spark: SparkSession, tmp_path: Path):
         "gold_ar_open_items": 1,
         "gold_ap_open_items": 1,
     }
-    read = lambda n: spark.read.format("delta").load(f"{tables}/{n}")  # noqa: E731
+
+    def read(name: str):
+        return spark.read.format("delta").load(f"{tables}/{name}")
+
     trial = {
         (r["period"], r["account_id"]): r for r in read("gold_trial_balance").collect()
     }

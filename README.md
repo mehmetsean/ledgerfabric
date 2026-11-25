@@ -1,6 +1,6 @@
 # ledgerfabric
 
-Status: early build. Built today: the project scaffold, the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, the item folder checker (`ledgerfabric.items`) with its tests, and two first items in `workspace/`: a lakehouse item (`ledger.Lakehouse`) and a bronze load notebook (`nb_bronze_load.Notebook`). Everything else is planned. The planned design is in [docs/spec.md](docs/spec.md).
+Status: early build. Built today: the project scaffold, the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, the item folder checker (`ledgerfabric.items`), the local shim (`ledgerfabric.shim`), a seeded monthly batch splitter with planted replayed and amended rows (`ledgerfabric.batches`), the silver MERGE with a schema check and the gold tables (`ledgerfabric.lakehouse`), a benchmark script with a full reload baseline, and four items in `workspace/`: a lakehouse and the notebooks `nb_bronze_load`, `nb_silver_merge` and `nb_gold_build`. Everything else is planned. The planned design is in [docs/spec.md](docs/spec.md).
 
 ledgerfabric is planned to be one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git, with every part that can be checked on a laptop checked there, and every part that cannot written, linted and marked "not run".
 
@@ -9,8 +9,9 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 ## What ran locally
 
 - Nothing has run on Microsoft Fabric.
-- On this Mac (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack and the item folder checker on the two items in `workspace/`.
-- The notebook `nb_bronze_load` has not run anywhere. It needs the local shim, which is planned.
+- On this Mac (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the three notebooks run through the shim on synthetic data (seed 42, 3 months): row counts and totals are compared with sums read straight from the CSV files.
+- The notebooks have not run on Fabric. The silver and gold notebooks import the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
+- The merge against full reload equality check runs in the tests and in `python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ.
 
 ## Check what exists today
 
@@ -19,6 +20,8 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 
 JDK 21 must be on the PATH, and the first Spark run downloads the Delta jars from Maven Central. CI runs ruff, mypy, the dash check and the tests on pull requests and on pushes to main.
 
+To check merge against full reload on 12 months of synthetic data: `.venv/bin/python benchmarks/run.py --months 12 --equality-only`. Without `--equality-only` it prints a timing table; one measured run of 12 months is in [docs/benchmark.md](docs/benchmark.md).
+
 To check the item folders by hand: `.venv/bin/python -c "from pathlib import Path; from ledgerfabric.items import check_workspace; print(check_workspace(Path('workspace')))"` prints `[]`.
 
 ## Limits
@@ -26,6 +29,8 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The item checker follows the Microsoft Learn pages listed in [docs/adr/0001-item-layout-checker.md](docs/adr/0001-item-layout-checker.md). It has not been compared with a real export. The Warehouse folder layout is checked only loosely, and folders that hold items are not supported.
 - The notebook cell markers are written from memory of the Fabric style, see [docs/adr/0002-notebook-source-format.md](docs/adr/0002-notebook-source-format.md).
 - The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](docs/adr/0013-local-stack-pin.md).
+- Silver `_batch_seq` can differ between load orders when a replayed row is identical (an equal hash is a no-op), so order checks compare the table columns without it. See [docs/shim.md](docs/shim.md) for the path mapping limits.
+- The bronze file hash and period scoped gold from the spec are not built.
 - All data is synthetic. See [DATA.md](DATA.md).
 
 Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.
