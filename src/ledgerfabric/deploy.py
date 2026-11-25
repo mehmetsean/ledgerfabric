@@ -51,6 +51,7 @@ class UniqueLoader(yaml.SafeLoader):  # type: ignore[misc]
         seen: set[Any] = set()
         for key_node, _ in node.value:
             key = self.construct_object(key_node, deep=True)
+            str(key)
             if key in seen:
                 raise DeployError(f"duplicate key {clean(key)} in the YAML text")
             seen.add(key)
@@ -63,8 +64,16 @@ def parse_yaml(text: str) -> Any:
         return yaml.load(text, Loader=UniqueLoader)
     except yaml.YAMLError:
         raise DeployError("the YAML text is not valid") from None
-    except (RecursionError, TypeError):
-        raise DeployError("the YAML text is too deep or has a bad key") from None
+    except (
+        AttributeError,
+        IndexError,
+        KeyError,
+        OverflowError,
+        RecursionError,
+        TypeError,
+        ValueError,
+    ):
+        raise DeployError("the YAML text holds a key or value we cannot read") from None
 
 
 def kind_of(path: Path) -> str:
@@ -133,6 +142,8 @@ def item_texts(folder: Path) -> list[tuple[str, str]]:
 
 
 def replace_text(text: str, find: str, replace: str) -> str:
+    if not find or not replace:
+        raise DeployError("search text and replacement must not be empty")
     return text.replace(find, replace)
 
 
@@ -155,6 +166,14 @@ def pipeline_value(folder: Path, key_path: str) -> Any:
     raise KeyError(key_path)
 
 
+def check_private(label: str, what: str, value: str) -> list[Problem]:
+    if any(found != ZERO_GUID for found in GUID.findall(value)):
+        return [Problem(label, "real_id", f"{what} looks like it holds an id")]
+    if SECRET_WORDS.search(value):
+        return [Problem(label, "secret_word", f"{what} looks secret")]
+    return []
+
+
 def check_values(label: str, values: object) -> list[Problem]:
     if not isinstance(values, dict):
         return [Problem(label, "replace_type", "replace_value must be a mapping")]
@@ -172,10 +191,8 @@ def check_values(label: str, values: object) -> list[Problem]:
             problems.append(
                 Problem(label, "value_type", f"{clean(env, 40)} needs a text value")
             )
-        elif GUID.fullmatch(value) and value != ZERO_GUID:
-            problems.append(Problem(label, "real_id", "replacement looks like an id"))
-        elif SECRET_WORDS.search(value):
-            problems.append(Problem(label, "secret_word", "replacement looks secret"))
+        else:
+            problems.extend(check_private(label, "replacement", value))
     return problems
 
 
@@ -219,15 +236,19 @@ def check_entry(name: str, number: int, entry: object, root: Path) -> list[Probl
     find = entry[find_name]
     if not isinstance(find, str) or not find.strip():
         return [Problem(label, "text", f"{find_name} must be non-empty text")]
-    if str(entry.get("is_regex", "false")).lower() != "false":
-        return [Problem(label, "regex", "is_regex is not supported by this check")]
-    problems = check_values(label, entry["replace_value"])
+    regex = entry.get("is_regex", "false")
+    if not isinstance(regex, str) or regex.lower() != "false":
+        return [Problem(label, "regex", 'is_regex must be absent or the text "false"')]
+    problems = check_private(label, find_name, find)
+    problems += check_values(label, entry["replace_value"])
     return problems + check_target(label, name, entry, root)
 
 
 def check_parameters(data: object, root: Path) -> list[Problem]:
     if not isinstance(data, dict):
         return [Problem(PARAMETER_FILE, "shape", "the file must hold a mapping")]
+    if not data:
+        return [Problem(PARAMETER_FILE, "shape", "the file has no section")]
     problems = []
     for name in sorted(data, key=str):
         entries = data[name]
@@ -279,7 +300,12 @@ def check_config(config: object) -> list[Problem]:
         problems.append(Problem("configuration", "zone", "time zone is missing"))
     start = read_stamp(config.get("startDateTime"))
     end = read_stamp(config.get("endDateTime"))
-    if start is None or end is None or end <= start:
+    if (
+        start is None
+        or end is None
+        or (start.tzinfo is None) != (end.tzinfo is None)
+        or end <= start
+    ):
         problems.append(Problem("configuration", "window", "need start before end"))
     return problems + check_clock(config)
 
@@ -298,6 +324,18 @@ def check_schedule(data: object, root: Path) -> list[Problem]:
     if not isinstance(data.get("enabled"), bool):
         problems.append(Problem("schedule", "enabled", "enabled must be true or false"))
     return sorted(problems + check_config(data.get("configuration")))
+
+
+def schedule_problems(root: Path) -> list[Problem]:
+    folder = root.resolve().parent / "deploy"
+    problems = []
+    for item in item_folders(root):
+        name = f"{item.stem}.schedule.json"
+        if item.suffix == ".DataPipeline" and kind_of(folder / name) != "file":
+            problems.append(Problem("schedule", "missing", f"no deploy/{name}"))
+    for path in sorted(folder.glob("*.schedule.json")):
+        problems += check_schedule(load_file(path, parse_json), root)
+    return problems
 
 
 def target_folder(root: Path, entry: dict[str, Any]) -> Path:
@@ -376,8 +414,13 @@ def deploy(
     problems = check_workspace(root)
     if problems:
         raise DeployError(f"{len(problems)} problem(s) in the item folders")
+    problems = schedule_problems(root)
+    if problems:
+        raise DeployError(f"{len(problems)} problem(s) in the schedule files")
     if not GUID.fullmatch(workspace_id):
         raise DeployError("workspace_id is not a GUID")
+    if workspace_id == ZERO_GUID:
+        raise DeployError("workspace_id is the all-zero placeholder")
     kinds = sorted({folder.suffix.removeprefix(".") for folder in item_folders(root)})
     space = api.workspace(
         repository_directory=str(root),
@@ -404,8 +447,7 @@ def main(argv: list[str] | None = None, out: Any = None) -> int:
     try:
         data = load_file(root / PARAMETER_FILE, parse_yaml)
         problems = check_parameters(data, root) + check_workspace(root)
-        for path in sorted((root.parent / "deploy").glob("*.schedule.json")):
-            problems += check_schedule(load_file(path, parse_json), root)
+        problems += schedule_problems(root)
         if problems:
             print_problems(sorted(problems), out)
             return 1

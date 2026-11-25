@@ -1,5 +1,5 @@
 import re
-from importlib.metadata import requires
+from importlib.metadata import requires, version
 from pathlib import Path
 
 from list_licenses import NAMES, license_of
@@ -57,7 +57,10 @@ def test_notices_and_readme_state_the_pins():
     for name, pin in PINS.items():
         assert f"{name} (pinned {pin})" in notices
     for name in NAMES:
-        label = f"{name} {PINS[name]}" if name in PINS else name
+        pinned = name in PINS or name in ("pyyaml", "fabric-cicd")
+        label = f"{name} {version(name)}" if pinned else name
+        if pinned:
+            assert f'"{name}=={version(name)}"' in read("pyproject.toml"), name
         assert f"- {label}: {license_of(name)}" in lines, name
     assert set(PINS) <= set(NAMES)
     assert license_of("sqlglot") == "MIT"

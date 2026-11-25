@@ -6,8 +6,8 @@ Runtime dependencies: pyspark (pinned 4.1.0), delta-spark (pinned 4.1.0), sqlglo
 - delta-spark 4.1.0: Apache-2.0
 - sqlglot 30.35.0: MIT
 - duckdb 2.0.1: MIT License (classifier)
-- pyyaml: MIT
-- fabric-cicd: MIT
+- pyyaml 6.0.4: MIT
+- fabric-cicd 1.4.0: MIT
 - pytest: MIT
 - pytest-cov: MIT
 - hypothesis: MPL-2.0

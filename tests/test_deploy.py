@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fabric_cicd._parameter._utils import validate_parameter_file
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -46,6 +47,7 @@ KEY = "$.properties.parameters.environment.defaultValue"
 def root(tmp_path: Path) -> Path:
     target = tmp_path / "ws"
     shutil.copytree(WORKSPACE, target)
+    shutil.copytree(ROOT / "deploy", tmp_path / "deploy")
     return target
 
 
@@ -125,10 +127,11 @@ def test_regex_flag(root: Path) -> None:
     data = good()
     data["find_replace"][0]["is_regex"] = "false"
     assert check_parameters(data, root) == []
-    data["find_replace"][0]["is_regex"] = False
+    data["find_replace"][0]["is_regex"] = "False"
     assert check_parameters(data, root) == []
-    data["find_replace"][0]["is_regex"] = "true"
-    assert found(check_parameters(data, root)) == [("find_replace[0]", "regex")]
+    for bad in ["true", "no", False, True, None, 0]:
+        data["find_replace"][0]["is_regex"] = bad
+        assert found(check_parameters(data, root)) == [("find_replace[0]", "regex")]
 
 
 def test_replace_value_environments(root: Path) -> None:
@@ -158,6 +161,9 @@ def test_replace_values_must_be_text_without_ids_or_secrets(root: Path) -> None:
         ("  ", "value_type"),
         (GUID_TEXT, "real_id"),
         (GUID_TEXT.upper(), "real_id"),
+        (f"https://example.test/groups/{GUID_TEXT}/items", "real_id"),
+        (f"  {GUID_TEXT}  ", "real_id"),
+        (f"{ZERO} and {GUID_TEXT}", "real_id"),
         ("my Password", "secret_word"),
         ("a-token-1", "secret_word"),
         ("client_secret", "secret_word"),
@@ -168,6 +174,8 @@ def test_replace_values_must_be_text_without_ids_or_secrets(root: Path) -> None:
         assert found(check_parameters(data, root)) == [("find_replace[0]", rule)], value
     data = good()
     data["find_replace"][0]["replace_value"]["PPE"] = ZERO
+    assert check_parameters(data, root) == []
+    data["find_replace"][0]["replace_value"]["PPE"] = f"https://example.test/{ZERO}"
     assert check_parameters(data, root) == []
     data["find_replace"][0]["replace_value"]["PPE"] = "ppe " + GUID_TEXT[:8]
     assert check_parameters(data, root) == []
@@ -235,7 +243,7 @@ def test_problem_text_is_exact(root: Path) -> None:
     data = good()
     data["find_replace"][0]["replace_value"]["PPE"] = GUID_TEXT
     assert check_parameters(data, root) == [
-        Problem("find_replace[0]", "real_id", "replacement looks like an id")
+        Problem("find_replace[0]", "real_id", "replacement looks like it holds an id")
     ]
     data["find_replace"][0]["replace_value"]["PPE"] = "token"
     assert check_parameters(data, root) == [
@@ -251,6 +259,44 @@ def test_two_problems_are_both_reported_and_sorted(root: Path) -> None:
         ("find_replace[0]", "value_type"),
         ("key_value_replace[0]", "value_type"),
     ]
+
+
+def test_search_text_must_hold_no_id_or_secret(root: Path) -> None:
+    cases = [
+        ("find_replace", "find_value", f"x {GUID_TEXT} y", "real_id"),
+        ("find_replace", "find_value", "the password", "secret_word"),
+        ("key_value_replace", "find_key", "$.a.token", "secret_word"),
+    ]
+    for section, key, value, rule in cases:
+        data = good()
+        data[section][0][key] = value
+        label = f"{section}[0]"
+        assert (label, rule) in found(check_parameters(data, root)), value
+
+
+def test_empty_mapping_is_reported(root: Path) -> None:
+    assert check_parameters({}, root) == [
+        Problem("parameter.yml", "shape", "the file has no section")
+    ]
+
+
+@pytest.mark.parametrize("environment", ["PPE", "PROD"])
+def test_fabric_cicd_validator_accepts_the_shipped_file(environment: str) -> None:
+    assert validate_parameter_file(str(WORKSPACE), environment=environment) is True
+
+
+@pytest.mark.parametrize("kind", ["empty mapping", "boolean regex"])
+def test_fabric_cicd_validator_and_ours_both_refuse(root: Path, kind: str) -> None:
+    path = root / "parameter.yml"
+    text = path.read_text(encoding="utf-8")
+    if kind == "empty mapping":
+        text = "{}\n"
+    else:
+        old = '    item_type: "DataPipeline"\n'
+        text = text.replace(old, "    is_regex: false\n" + old, 1)
+    path.write_text(text, encoding="utf-8")
+    assert validate_parameter_file(str(root), environment="PPE") is False
+    assert check_parameters(parse_yaml(text), root) != []
 
 
 def test_second_entry_is_numbered_and_checked(root: Path) -> None:
@@ -276,13 +322,23 @@ def test_replace_text_can_run_twice_when_the_result_forms_the_search_text() -> N
     assert replace_text(once, "ab", "b") == "b"
 
 
+def test_an_empty_replacement_is_refused_because_it_is_not_idempotent() -> None:
+    once = "aabb".replace("ab", "")
+    assert once == "ab"
+    assert once.replace("ab", "") == ""
+    expected = "search text and replacement must not be empty"
+    for find, replace in [("ab", ""), ("", "x")]:
+        with pytest.raises(DeployError, match=re.escape(expected)):
+            replace_text("aabb", find, replace)
+
+
 @settings(max_examples=60, deadline=None)
 @given(
     text=st.text(alphabet="ab-0 ", max_size=40),
     find=st.text(alphabet="ab-", min_size=1, max_size=4),
-    replace=st.text(alphabet="xyz.$", max_size=4),
+    replace=st.text(alphabet="xyz.$", min_size=1, max_size=4),
 )
-def test_property_6_preview_is_idempotent_without_shared_characters(
+def test_property_6_model_is_idempotent_without_shared_characters(
     text: str, find: str, replace: str
 ) -> None:
     once = replace_text(text, find, replace)
@@ -309,14 +365,19 @@ def test_parse_yaml_errors_are_clean() -> None:
         DeployError, match=re.escape("duplicate key a in the YAML text")
     ):
         parse_yaml("top:\n  a: 1\n  a: 2\n")
-    with pytest.raises(
-        DeployError, match=re.escape("the YAML text is too deep or has a bad key")
-    ):
-        parse_yaml("? [1]\n: 2\n")
-    with pytest.raises(
-        DeployError, match=re.escape("the YAML text is too deep or has a bad key")
-    ):
-        parse_yaml("[" * 5000)
+    unreadable = "the YAML text holds a key or value we cannot read"
+    for text in [
+        "? [1]\n: 2\n",
+        "[" * 5000,
+        "a: 2027-13-45",
+        "a: !!int x",
+        "a: !!bool foo",
+        "a: !!timestamp x",
+        "a: !!float ''",
+        "? 0x" + "f" * 5000 + "\n: 1\n",
+    ]:
+        with pytest.raises(DeployError, match=re.escape(unreadable)):
+            parse_yaml(text)
     assert parse_yaml("") is None
     assert parse_yaml("a: 1\nb: 2\n") == {"a": 1, "b": 2}
 
@@ -326,6 +387,20 @@ def test_parse_yaml_errors_are_clean() -> None:
 def test_parse_yaml_never_raises_anything_else(text: str) -> None:
     try:
         parse_yaml(text)
+    except DeployError:
+        pass
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    tag=st.sampled_from(["int", "float", "bool", "timestamp", "null", "binary", "map"]),
+    value=st.text(alphabet="0123456789abfoxT:-+._ '", max_size=12),
+)
+def test_parse_yaml_tagged_values_never_raise_anything_else(
+    tag: str, value: str
+) -> None:
+    try:
+        parse_yaml(f"a: !!{tag} {value}")
     except DeployError:
         pass
 
@@ -475,6 +550,8 @@ def test_check_schedule_configuration_rules() -> None:
         ("startDateTime", "2027-12-31T00:00:00", "window"),
         ("startDateTime", "soon", "window"),
         ("endDateTime", 5, "window"),
+        ("startDateTime", "2027-01-01T00:00:00+00:00", "window"),
+        ("endDateTime", "2027-12-31T00:00:00Z", "window"),
         ("times", [], "times"),
         ("times", "06:00", "times"),
         ("times", [6], "times"),
@@ -489,6 +566,8 @@ def test_check_schedule_configuration_rules() -> None:
         assert found(check_schedule(data, WORKSPACE)) == [("configuration", rule)], key
     data = schedule()
     data["configuration"]["times"] = ["00:00", "23:59"]
+    data["configuration"]["startDateTime"] = "2027-01-01T00:00:00Z"
+    data["configuration"]["endDateTime"] = "2027-12-31T00:00:00+00:00"
     assert check_schedule(data, WORKSPACE) == []
 
 
@@ -549,6 +628,10 @@ def test_deploy_stops_before_any_call_on_bad_input(root: Path) -> None:
         run_deploy(log.api(), root, "PPE", "my-workspace", None)
     with pytest.raises(DeployError, match=re.escape("workspace_id is not a GUID")):
         run_deploy(log.api(), root, "PPE", GUID_TEXT + "x", None)
+    with pytest.raises(
+        DeployError, match=re.escape("workspace_id is the all-zero placeholder")
+    ):
+        run_deploy(log.api(), root, "PPE", ZERO, None)
     (root / "parameter.yml").write_text("find_replace: 5\n", encoding="utf-8")
     with pytest.raises(DeployError, match=re.escape("1 problem(s) in parameter.yml")):
         run_deploy(log.api(), root, "PPE", GUID_TEXT, None)
@@ -570,6 +653,37 @@ def test_deploy_stops_on_item_folder_problems(root: Path) -> None:
     assert log.calls == []
 
 
+def test_deploy_and_main_report_a_missing_or_renamed_schedule(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = root.parent / "deploy"
+    (folder / "pl_ledger_daily.schedule.json").rename(folder / "old.schedule.json")
+    assert main([str(root)]) == 1
+    assert capsys.readouterr().out == (
+        "schedule missing: no deploy/pl_ledger_daily.schedule.json\n"
+    )
+    log = Log()
+    expected = "1 problem(s) in the schedule files"
+    with pytest.raises(DeployError, match=re.escape(expected)):
+        run_deploy(log.api(), root, "PPE", GUID_TEXT, None)
+    shutil.rmtree(folder)
+    assert main([str(root)]) == 1
+    assert "schedule missing" in capsys.readouterr().out
+    assert log.calls == []
+
+
+def test_deploy_checks_the_schedule_content(root: Path) -> None:
+    path = root.parent / "deploy" / "pl_ledger_daily.schedule.json"
+    data = schedule()
+    data["jobType"] = "Notebook"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    log = Log()
+    expected = "1 problem(s) in the schedule files"
+    with pytest.raises(DeployError, match=re.escape(expected)):
+        run_deploy(log.api(), root, "PPE", GUID_TEXT, None)
+    assert log.calls == []
+
+
 def test_real_api_matches_the_wrapper_calls() -> None:
     import fabric_cicd
 
@@ -577,17 +691,14 @@ def test_real_api_matches_the_wrapper_calls() -> None:
     assert api.workspace is fabric_cicd.FabricWorkspace
     assert api.publish is fabric_cicd.publish_all_items
     assert api.unpublish is fabric_cicd.unpublish_all_orphan_items
-    names = set(inspect.signature(api.workspace).parameters)
-    used = {
-        "repository_directory",
-        "item_type_in_scope",
-        "environment",
-        "workspace_id",
-        "token_credential",
-    }
-    assert used <= names
-    assert len(inspect.signature(api.publish).parameters) >= 1
-    assert len(inspect.signature(api.unpublish).parameters) >= 1
+    log = Log()
+    run_deploy(log.api(), WORKSPACE, "PPE", GUID_TEXT, "credential", True)
+    (_, kwargs), (_, published), (_, removed) = log.calls
+    signature = inspect.signature(api.workspace)
+    signature.bind(**kwargs)
+    assert set(kwargs) <= set(signature.parameters)
+    inspect.signature(api.publish).bind(published)
+    inspect.signature(api.unpublish).bind(removed)
 
 
 def test_main_prints_the_plan_for_both_environments(
@@ -624,7 +735,7 @@ def test_main_checks_schedule_files_next_to_the_workspace(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     shutil.copytree(WORKSPACE, tmp_path / "ws")
-    (tmp_path / "deploy").mkdir()
+    shutil.copytree(ROOT / "deploy", tmp_path / "deploy")
     (tmp_path / "deploy" / "a.schedule.json").write_text(
         json.dumps({"item": "nope"}), encoding="utf-8"
     )
@@ -654,6 +765,12 @@ def test_module_runs_as_a_script(
         runpy.run_path(deploy.__file__, run_name="__main__")
     assert stop.value.code == 0
     assert "environment PROD" in capsys.readouterr().out
+
+
+def test_plan_skips_large_files_inside_an_item(root: Path) -> None:
+    big = ZERO + "x" * deploy.MAX_FILE_BYTES
+    (root / PIPE / "big.txt").write_text(big, encoding="utf-8")
+    assert f"{PIPE}: 4 hit(s)" in "\n".join(checked_plan(root, good(), "PPE"))
 
 
 def test_plan_skips_folders_and_binary_files_inside_an_item(root: Path) -> None:
