@@ -36,7 +36,7 @@ packages = ["src/ledgerfabric"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["benchmarks"]
+pythonpath = ["benchmarks", "scripts"]
 addopts = "--cov=ledgerfabric --cov-branch --cov-fail-under=90 --cov-report=term-missing"
 
 [tool.ruff]
@@ -49,8 +49,37 @@ select = ["E", "F", "I", "B", "UP"]
 
 [tool.mypy]
 strict = true
-files = ["src"]
+mypy_path = ["benchmarks", "scripts"]
+files = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["delta", "delta.*"]
+module = ["delta", "delta.*", "synthbiz", "synthbiz.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = [
+    "test_batches",
+    "test_benchmark",
+    "test_docs",
+    "test_env",
+    "test_fixture",
+    "test_flow",
+    "test_items",
+    "test_lakehouse",
+    "test_properties",
+    "test_shim",
+    "conftest",
+    "flow_tools",
+    "item_tools",
+]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
+disallow_untyped_decorators = false
+disallow_any_generics = false
+warn_unused_ignores = false
+warn_return_any = false
+
+[[tool.mypy.overrides]]
+module = ["run", "baseline"]
+ignore_errors = true

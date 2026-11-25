@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "DataPipeline",
+    "displayName": "pl_ledger_daily",
+    "description": "Load one batch through bronze, silver and gold, with a failure path per step"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "1d2f0abd-5318-43cd-b485-509258ad6e91"
+  }
+}

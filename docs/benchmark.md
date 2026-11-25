@@ -1,6 +1,6 @@
 # Benchmark (small form)
 
-Synthetic data only. Decision support only.
+Synthetic data only. Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.
 
 Question: for a sequence of monthly batches, how does the incremental silver MERGE (with a full gold rebuild after each batch) compare with a full reload of silver and gold from all bronze rows so far?
 

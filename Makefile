@@ -1,6 +1,6 @@
 VENV ?= .venv
 
-.PHONY: setup lint types dashes test all
+.PHONY: setup lint types dashes test all demo demo-fail
 
 setup:
 	uv venv --clear --python 3.13 $(VENV)
@@ -10,7 +10,7 @@ lint:
 	. $(VENV)/bin/activate && ruff check . && ruff format --check .
 
 types:
-	. $(VENV)/bin/activate && mypy --strict src
+	. $(VENV)/bin/activate && mypy --strict src tests scripts
 
 dashes:
 	@! LC_ALL=C git grep -nIP --untracked '\xe2\x80[\x93\x94]' -- . && echo dash check ok
@@ -19,3 +19,9 @@ test:
 	. $(VENV)/bin/activate && pytest
 
 all: lint types dashes test
+
+demo:
+	. $(VENV)/bin/activate && python scripts/demo.py --stable
+
+demo-fail:
+	. $(VENV)/bin/activate && python scripts/demo.py --stable --fail; test $$? -eq 1
