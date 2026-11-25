@@ -1,3 +1,4 @@
+import inspect
 import re
 from importlib.metadata import requires
 from pathlib import Path
@@ -5,9 +6,12 @@ from pathlib import Path
 from list_licenses import NAMES, license_of
 
 from ledgerfabric.env import PINS
+from ledgerfabric.kql import FORMS, RULES
+from ledgerfabric.kql import MAX_CHARS as MAX_KQL_CHARS
 from ledgerfabric.local import TWIN_NOTE
+from ledgerfabric.stream import DELAY_SECONDS, TIMEOUT_SECONDS, plan_arrivals
 from ledgerfabric.tsql import MAX_CHARS, RULE_NAMES
-from ledgerfabric.twin import MAX_SQL_BYTES, TWIN_NAMES
+from ledgerfabric.twin import KQL_TWIN_NAMES, MAX_SQL_BYTES, TWIN_NAMES
 
 ROOT = Path(__file__).resolve().parent.parent
 LINK = re.compile(r"\]\(([^)#]+)(?:#[^)]*)?\)")
@@ -146,3 +150,25 @@ def test_other_docs_state_the_same_counts_and_note() -> None:
     pipeline = read("docs/pipeline.md")
     assert f"the message `{TWIN_NOTE}`" in pipeline
     assert f"the {tables} twin SELECT statements" in pipeline
+
+
+def test_realtime_page_states_the_rules_forms_and_numbers_of_the_code() -> None:
+    page = read("docs/realtime.md")
+    assert table_first_cells(page, "Checker rules") == RULES
+    assert len(table_first_cells(page, "Structure check")) == len(FORMS) == 6
+    assert "the six command forms" in page
+    defaults = inspect.signature(plan_arrivals).parameters
+    assert f"at most {defaults['files'].default} files" in page
+    assert f"up to {defaults['duplicates'].default} events arrive twice" in page
+    assert f"up to {defaults['late'].default} other events" in page
+    assert f"default {DELAY_SECONDS} seconds" in page
+    assert f"after {TIMEOUT_SECONDS} seconds" in page
+    assert f"over {MAX_KQL_CHARS} characters" in page
+    adr = read("docs/adr/0009-kql-structure-check.md")
+    assert f"The cap is {MAX_KQL_CHARS} characters" in adr
+    assert len(KQL_TWIN_NAMES) == 3
+    assert "three DuckDB queries" in page
+    notebook = read("workspace/nb_stream_events.Notebook/notebook-content.py")
+    assert f"delay_seconds = {DELAY_SECONDS}\n" in notebook
+    assert "Ten items in `workspace/`" in read("README.md")
+    assert len(list((ROOT / "workspace").glob("*/.platform"))) == 10

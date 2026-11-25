@@ -22,10 +22,16 @@ STATUS_ROWS = [
     ("Bronze, silver and gold notebooks in local Spark", "ran locally"),
     ("T-SQL lint and parse of the Warehouse files", "ran locally"),
     ("DuckDB twin of the Warehouse load selects", "ran locally"),
+    ("Event stream into a Delta table in local Spark", "ran locally"),
+    ("Structure check of the Eventhouse, KQL database and queryset", "ran locally"),
+    ("DuckDB twin of the queryset numbers", "ran locally"),
     ("Pipeline on Microsoft Fabric", "not run"),
     ("Notebooks on Microsoft Fabric", "not run"),
     ("Warehouse DDL on a Fabric Warehouse", "not run"),
     ("dw.usp_load_ledger execution", "not run"),
+    ("DatabaseSchema.kql commands", "not run"),
+    ("Queryset KQL queries", "not run"),
+    ("Event ingestion into an Eventhouse", "not run"),
     ("Quality checks", "planned"),
 ]
 WAREHOUSE_NOTE = (
