@@ -588,6 +588,8 @@ MESSAGES = [
     "boom",
     "boom @{pipeline().parameters.p}",
     "@{pipeline().parameters.q}",
+    "x @pipeline().parameters.p",
+    "@{pipeline().parameters.p.y}",
     "",
     "  ",
 ]
@@ -650,6 +652,9 @@ def reference_ok(items: list[Data]) -> bool:
             if not props.get("message", "").strip() or not props.get("errorCode"):
                 return False
             if ".parameters.q" in props["message"]:
+                return False
+            rest = props["message"].replace("@{pipeline().parameters.p}", "")
+            if "@pipeline(" in rest or "@{" in rest:
                 return False
             continue
         guarded = any(
@@ -965,3 +970,106 @@ def test_number_parameter_is_passed_as_is() -> None:
     fake = Fake()
     run_local(data, {}, fake)
     assert fake.calls[0] == ("id-a", {"limit": 5})
+
+
+NESTED = [
+    "@pipeline().parameters.p.y",
+    "@pipeline().parameters.p.y.z",
+    "@pipeline().parameters.p['y']",
+    "@pipeline().parameters['p']",
+    "@{pipeline().parameters.p.y}",
+    "@{pipeline().parameters.p['y']}",
+    "x @pipeline().parameters.p",
+    "x @pipeline().parameters.p y",
+    "@{pipeline().parameters.p} and @{pipeline().parameters.p.y}",
+    "@{pipeline()}",
+    "@{other}",
+]
+
+
+def with_parameter(data: Data) -> Data:
+    data["properties"]["parameters"]["p"] = {"type": "string", "defaultValue": "v"}
+    return data
+
+
+@pytest.mark.parametrize("text", NESTED)
+def test_unsupported_expression_in_a_fail_message(text: str) -> None:
+    data = with_parameter(good())
+    acts(data)[2]["typeProperties"]["message"] = text
+    assert validate(data) == [f"activity fa has an unsupported expression: {text}"]
+    with refuse(
+        f"pipeline is not valid: activity fa has an unsupported expression: {text}"
+    ):
+        run_local(data, {}, Fake())
+
+
+@pytest.mark.parametrize("text", NESTED)
+def test_unsupported_expression_in_a_notebook_parameter(text: str) -> None:
+    data = with_parameter(good())
+    acts(data)[0]["typeProperties"]["parameters"] = {"p": text}
+    assert validate(data) == [f"activity a has an unsupported expression: {text}"]
+    spec = {"value": {"value": text, "type": "Expression"}, "type": "string"}
+    acts(data)[0]["typeProperties"]["parameters"] = {"p": spec}
+    assert validate(data) == [f"activity a has an unsupported expression: {text}"]
+
+
+def test_whole_expression_form_is_not_allowed_in_a_fail_message() -> None:
+    data = with_parameter(good())
+    text = "@pipeline().parameters.p"
+    acts(data)[2]["typeProperties"]["message"] = text
+    assert validate(data) == [f"activity fa has an unsupported expression: {text}"]
+
+
+def test_supported_forms_pass_and_fill() -> None:
+    data = with_parameter(good())
+    acts(data)[2]["typeProperties"]["message"] = "a @{pipeline().parameters.p} b"
+    acts(data)[0]["typeProperties"]["parameters"] = {
+        "whole": "@pipeline().parameters.p",
+        "text": "x @{pipeline().parameters.p} @{pipeline().parameters.batch_id}",
+    }
+    assert validate(data) == []
+    fake = Fake()
+    run_local(data, {"p": "@{not a template}"}, fake)
+    assert fake.calls[0] == (
+        "id-a",
+        {"whole": "@{not a template}", "text": "x @{not a template} b1"},
+    )
+
+
+def test_fill_text_refuses_leftovers_when_called_directly() -> None:
+    item = fail("fa", "a")
+    item["typeProperties"]["message"] = "x @pipeline().parameters.p"
+    record = step(item, {"p": "1"}, Fake())
+    assert record.status == "Failed"
+    assert record.message == "unsupported expression: x @pipeline().parameters.p"
+    assert record.error_code == "E1"
+    item = task("a")
+    item["typeProperties"]["parameters"] = {"p": "@{pipeline().parameters.p.y}"}
+    record = step(item, {"p": "1"}, Fake())
+    assert record.message == "unsupported expression: @{pipeline().parameters.p.y}"
+
+
+@pytest.mark.parametrize("error", [KeyboardInterrupt, SystemExit, GeneratorExit])
+def test_base_exception_keeps_the_partial_trace(error: type[BaseException]) -> None:
+    class Stop:
+        def __call__(self, notebook_id: str, params: dict[str, Any]) -> int:
+            if notebook_id == "id-b":
+                raise error()
+            return 3
+
+    trace: list[Any] = []
+    with pytest.raises(error):
+        run_local(good(), {}, Stop(), trace)
+    assert [(r.activity, r.status) for r in trace] == [
+        ("a", "Succeeded"),
+        ("b", "Failed"),
+    ]
+    assert trace[1].message == f"interrupted: {error.__name__}"
+    assert trace[0].rows == 3
+
+
+def test_a_given_trace_is_the_run_record_list() -> None:
+    trace: list[Any] = []
+    run = run_local(good(), {}, Fake(), trace)
+    assert run.records is trace
+    assert len(trace) == 4

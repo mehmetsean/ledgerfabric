@@ -18,7 +18,6 @@ FAIL_TYPE = "Fail"
 NOTEBOOK_TYPE = "TridentNotebook"
 PARAM_EXPR = re.compile(r"@pipeline\(\)\.parameters\.(\w+)")
 PARAM_TEXT = re.compile(r"@\{pipeline\(\)\.parameters\.(\w+)\}")
-PARAM_REF = re.compile(r"@\{?pipeline\(\)\.parameters\.(\w+)")
 MAX_MESSAGE = 200
 MAX_SHOWN = 80
 MAX_BYTES = 1_000_000
@@ -306,14 +305,14 @@ def content_problems(
         properties = item.get("typeProperties")
         if not isinstance(properties, dict):
             properties = {}
-        texts = []
+        texts: list[tuple[str, bool]] = []
         if item["type"] == FAIL_TYPE:
             for key in ("message", "errorCode"):
                 value = properties.get(key)
                 if not isinstance(value, str) or not value.strip():
                     problems.append(f"Fail activity {who} needs a {key}")
             if isinstance(properties.get("message"), str):
-                texts.append(properties["message"])
+                texts.append((properties["message"], False))
         else:
             if name not in guarded:
                 problems.append(f"activity {who} has no failure path")
@@ -324,14 +323,32 @@ def content_problems(
                 if not isinstance(given, dict):
                     problems.append(f"activity {who} parameters must be an object")
                 else:
-                    texts.extend(text_of(spec) for spec in given.values())
-        for text in texts:
-            for ref in dict.fromkeys(PARAM_REF.findall(text)):
-                if ref not in declared:
-                    problems.append(
-                        f"activity {who} uses undeclared parameter {clean(ref)}"
-                    )
+                    texts.extend((text_of(spec), True) for spec in given.values())
+        for text, whole_ok in texts:
+            problems.extend(expression_problems(who, text, whole_ok, declared))
     return problems
+
+
+def leftover(text: str) -> bool:
+    rest = PARAM_TEXT.sub("", text)
+    return "@pipeline(" in rest or "@{" in rest
+
+
+def expression_problems(
+    who: str, text: str, whole_ok: bool, declared: dict[str, str]
+) -> list[str]:
+    whole = PARAM_EXPR.fullmatch(text) if whole_ok else None
+    if whole:
+        names = [whole.group(1)]
+    elif leftover(text):
+        return [f"activity {who} has an unsupported expression: {clean(text)}"]
+    else:
+        names = PARAM_TEXT.findall(text)
+    return [
+        f"activity {who} uses undeclared parameter {clean(name)}"
+        for name in dict.fromkeys(names)
+        if name not in declared
+    ]
 
 
 def text_of(spec: Any) -> str:
@@ -354,6 +371,8 @@ def resolve(value: Any, params: dict[str, Any]) -> Any:
 
 
 def fill_text(text: str, params: dict[str, Any]) -> str:
+    if leftover(text):
+        raise ValueError(f"unsupported expression: {clean(text)}")
     return PARAM_TEXT.sub(lambda m: str(params[m.group(1)]), text)
 
 
@@ -385,7 +404,10 @@ def short(error: Exception) -> str:
 
 
 def run_local(
-    pipeline: Path | dict[str, Any], params: dict[str, Any], run_notebook: Runner
+    pipeline: Path | dict[str, Any],
+    params: dict[str, Any],
+    run_notebook: Runner,
+    trace: list[Record] | None = None,
 ) -> PipelineRun:
     data, problems = load(pipeline)
     if data is not None:
@@ -399,7 +421,7 @@ def run_local(
                 f"activity {clean(item['name'])} has type {clean(item['type'])}, "
                 "which the local run does not support"
             )
-    run = PipelineRun(merge_params(data, params))
+    run = PipelineRun(merge_params(data, params), [] if trace is None else trace)
     status: dict[str, str] = {}
     order = topological_order(list(activities.values()))
     for name in order:
@@ -408,7 +430,14 @@ def run_local(
             status[name] = "Skipped"
             run.records.append(Record(name, "Skipped", 0.0, None))
             continue
-        record = step(item, run.params, run_notebook)
+        start = time.perf_counter()
+        try:
+            record = step(item, run.params, run_notebook)
+        except BaseException as error:
+            seconds = time.perf_counter() - start
+            message = f"interrupted: {type(error).__name__}"
+            run.records.append(Record(name, "Failed", seconds, None, message))
+            raise
         status[name] = record.status
         run.records.append(record)
     return run

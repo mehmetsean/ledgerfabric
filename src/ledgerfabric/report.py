@@ -273,6 +273,7 @@ def render_page(
     runs: list[tuple[str, PipelineRun]],
     tables: list[TableView],
     show_seconds: bool = True,
+    gold_title: str = "Gold tables",
 ) -> str:
     sections = [
         "<h2>Pipeline</h2>",
@@ -289,7 +290,7 @@ def render_page(
         outcome = "failed, exit code 1" if run.failed else "succeeded, exit code 0"
         sections.append(run_table(run, f"Batch {batch_id}: {outcome}", show_seconds))
     if tables:
-        sections.append("<h2>Gold tables</h2>")
+        sections.append(f"<h2>{escape(gold_title)}</h2>")
         sections.extend(data_table(view) for view in tables)
     sections.append("<h2>Ran locally and not run</h2>")
     sections.append(status_table())

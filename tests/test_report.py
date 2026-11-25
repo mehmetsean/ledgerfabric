@@ -145,3 +145,10 @@ def test_committed_demo_pages_are_self_contained(page: Path) -> None:
         assert path_start not in text, path_start
     assert FULL_DISCLAIMER in text
     assert "Seconds" not in text
+
+
+def test_gold_title_can_be_set() -> None:
+    tables = [TableView("t", ["c"], [["1"]], 1)]
+    page = render_page("T", DATA, [], tables, gold_title="Gold tables (after b1 only)")
+    assert "<h2>Gold tables (after b1 only)</h2>" in page
+    assert "<h2>Gold tables</h2>" in render_page("T", DATA, [], tables)
