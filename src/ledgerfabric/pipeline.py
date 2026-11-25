@@ -16,8 +16,10 @@ from ledgerfabric.items import no_duplicates
 CONDITIONS = ("Succeeded", "Failed", "Skipped", "Completed")
 FAIL_TYPE = "Fail"
 NOTEBOOK_TYPE = "TridentNotebook"
+PROCEDURE_TYPE = "SqlServerStoredProcedure"
 PARAM_EXPR = re.compile(r"@pipeline\(\)\.parameters\.(\w+)")
 PARAM_TEXT = re.compile(r"@\{pipeline\(\)\.parameters\.(\w+)\}")
+PROCEDURE_NAME = re.compile(r"(?:\[(\w+)\]|(\w+))\.(?:\[(\w+)\]|(\w+))", re.ASCII)
 MAX_MESSAGE = 200
 MAX_SHOWN = 80
 MAX_BYTES = 1_000_000
@@ -34,6 +36,7 @@ TYPES: dict[str, type | tuple[type, ...]] = {
 }
 
 Runner = Callable[[str, dict[str, Any]], int]
+ProcedureRunner = Callable[[str], tuple[int, str]]
 
 
 def clean(value: object, limit: int = MAX_SHOWN) -> str:
@@ -57,6 +60,13 @@ def fits(value: Any, kind: str) -> bool:
 
 class PipelineError(Exception):
     pass
+
+
+def procedure_key(called: object) -> tuple[str, str] | None:
+    match = PROCEDURE_NAME.fullmatch(called) if isinstance(called, str) else None
+    if match is None:
+        return None
+    return match.group(1) or match.group(2), match.group(3) or match.group(4)
 
 
 @dataclass(frozen=True)
@@ -324,6 +334,12 @@ def content_problems(
                     problems.append(f"activity {who} parameters must be an object")
                 else:
                     texts.extend((text_of(spec), True) for spec in given.values())
+            if item["type"] == PROCEDURE_TYPE:
+                if procedure_key(properties.get("storedProcedureName")) is None:
+                    problems.append(
+                        f"activity {who} needs a storedProcedureName like "
+                        "[schema].[name]"
+                    )
         for text, whole_ok in texts:
             problems.extend(expression_problems(who, text, whole_ok, declared))
     return problems
@@ -408,6 +424,7 @@ def run_local(
     params: dict[str, Any],
     run_notebook: Runner,
     trace: list[Record] | None = None,
+    run_procedure: ProcedureRunner | None = None,
 ) -> PipelineRun:
     data, problems = load(pipeline)
     if data is not None:
@@ -415,8 +432,11 @@ def run_local(
     if data is None or problems:
         raise PipelineError("pipeline is not valid: " + "; ".join(problems))
     activities = {a["name"]: a for a in data["properties"]["activities"]}
+    known = [FAIL_TYPE, NOTEBOOK_TYPE]
+    if run_procedure is not None:
+        known.append(PROCEDURE_TYPE)
     for item in activities.values():
-        if item["type"] not in (FAIL_TYPE, NOTEBOOK_TYPE):
+        if item["type"] not in known:
             raise PipelineError(
                 f"activity {clean(item['name'])} has type {clean(item['type'])}, "
                 "which the local run does not support"
@@ -432,7 +452,7 @@ def run_local(
             continue
         start = time.perf_counter()
         try:
-            record = step(item, run.params, run_notebook)
+            record = step(item, run.params, run_notebook, run_procedure)
         except BaseException as error:
             seconds = time.perf_counter() - start
             message = f"interrupted: {type(error).__name__}"
@@ -453,7 +473,12 @@ def ready(item: dict[str, Any], status: dict[str, str]) -> bool:
     return True
 
 
-def step(item: dict[str, Any], params: dict[str, Any], run_notebook: Runner) -> Record:
+def step(
+    item: dict[str, Any],
+    params: dict[str, Any],
+    run_notebook: Runner,
+    run_procedure: ProcedureRunner | None = None,
+) -> Record:
     name = item["name"]
     properties = item.get("typeProperties", {})
     start = time.perf_counter()
@@ -463,6 +488,12 @@ def step(item: dict[str, Any], params: dict[str, Any], run_notebook: Runner) -> 
             code = clean(properties["errorCode"], MAX_MESSAGE)
             text = fill_text(properties["message"], params)
             return Record(name, "Failed", 0.0, None, clean(text, MAX_MESSAGE), code)
+        if item["type"] == PROCEDURE_TYPE:
+            if run_procedure is None:
+                raise PipelineError("no procedure runner")
+            done, note = run_procedure(properties["storedProcedureName"])
+            seconds = time.perf_counter() - start
+            return Record(name, "Succeeded", seconds, done, clean(note, MAX_MESSAGE))
         given = {
             key: resolve(spec, params)
             for key, spec in properties.get("parameters", {}).items()

@@ -22,6 +22,7 @@ from ledgerfabric.pipeline import (
     PipelineRun,
     check,
     clean,
+    procedure_key,
     run_local,
     short,
     step,
@@ -106,14 +107,17 @@ def test_repo_pipeline_is_valid_and_ordered() -> None:
         "nb_bronze_load",
         "nb_silver_merge",
         "nb_gold_build",
+        "wh_load_ledger",
         "fail_bronze",
         "fail_silver",
         "fail_gold",
+        "fail_warehouse",
     ]
     assert list(data["properties"]["parameters"]) == ["batch_id", "environment"]
     order = topological_order(acts(data))
     assert order.index("nb_bronze_load") < order.index("nb_silver_merge")
     assert order.index("nb_silver_merge") < order.index("nb_gold_build")
+    assert order.index("nb_gold_build") < order.index("wh_load_ledger")
 
 
 def test_missing_file(tmp_path: Path) -> None:
@@ -595,9 +599,13 @@ MESSAGES = [
 ]
 
 
+GOOD_CALLED = ("[dw].[p]", "dw.p")
+
+
 @st.composite
 def small_activity(draw: st.DrawFn) -> Data:
-    kind = draw(st.sampled_from(["TridentNotebook", "Fail", "Wait"]))
+    kinds = ["TridentNotebook", "Fail", "Wait", "SqlServerStoredProcedure"]
+    kind = draw(st.sampled_from(kinds))
     entries = draw(
         st.lists(
             st.fixed_dictionaries(
@@ -618,6 +626,9 @@ def small_activity(draw: st.DrawFn) -> Data:
             "message": draw(st.sampled_from(MESSAGES)),
             "errorCode": draw(st.sampled_from(["E", ""])),
         }
+    elif kind == "SqlServerStoredProcedure":
+        called = draw(st.sampled_from(["[dw].[p]", "dw.p", "p", "", "[dw].[p] "]))
+        item["typeProperties"] = {"storedProcedureName": called}
     elif draw(st.booleans()):
         item["typeProperties"] = {"notebookId": "n"}
     return item
@@ -666,6 +677,9 @@ def reference_ok(items: list[Data]) -> bool:
         if not guarded:
             return False
         if item["type"] == "TridentNotebook" and "notebookId" not in props:
+            return False
+        called = props.get("storedProcedureName")
+        if item["type"] == "SqlServerStoredProcedure" and called not in GOOD_CALLED:
             return False
     return True
 
@@ -915,6 +929,143 @@ def test_run_refuses_an_unsupported_type() -> None:
     acts(data)[0]["type"] = "Wait"
     with refuse("activity a has type Wait, which the local run does not support"):
         run_local(data, {}, Fake())
+
+
+def procedure(name: str, after: str) -> Data:
+    return {
+        "name": name,
+        "type": "SqlServerStoredProcedure",
+        "dependsOn": [depend(after)],
+        "typeProperties": {"storedProcedureName": "[dw].[load]"},
+    }
+
+
+def with_procedure() -> Data:
+    data = good()
+    acts(data).extend([procedure("p", "b"), fail("fp", "p")])
+    return data
+
+
+class FakeProcedure:
+    def __init__(self, broken: bool = False) -> None:
+        self.broken = broken
+        self.calls: list[str] = []
+
+    def __call__(self, called: str) -> tuple[int, str]:
+        self.calls.append(called)
+        if self.broken:
+            raise RuntimeError("proc broke\nsecond line")
+        return 5, "twin note"
+
+
+def test_pipeline_with_a_procedure_activity_is_valid() -> None:
+    assert validate(with_procedure()) == []
+
+
+BAD_PROCEDURE_NAMES = [
+    None,
+    "",
+    "  ",
+    5,
+    True,
+    ["dw", "load"],
+    "load",
+    "[load]",
+    "a.b.c",
+    "[dw].[load]\n",
+    " [dw].[load]",
+    "[dw].load]",
+    "[dw.[load]",
+    "[[dw]].[load]",
+    "[dw].[lo ad]",
+    "[..].[load]",
+    "dw/x.load",
+    "dw.",
+    ".load",
+    "[dw].[l\u00f6ad]",
+    "@pipeline().parameters.p",
+    "[dw].[@{pipeline().parameters.p}]",
+]
+
+
+@pytest.mark.parametrize("value", BAD_PROCEDURE_NAMES)
+def test_procedure_activity_needs_a_two_part_name(value: Any) -> None:
+    data = with_procedure()
+    acts(data)[4]["typeProperties"]["storedProcedureName"] = value
+    assert validate(data) == [
+        "activity p needs a storedProcedureName like [schema].[name]"
+    ]
+
+
+def test_procedure_activity_without_type_properties_is_a_problem() -> None:
+    data = with_procedure()
+    del acts(data)[4]["typeProperties"]
+    assert validate(data) == [
+        "activity p needs a storedProcedureName like [schema].[name]"
+    ]
+
+
+@pytest.mark.parametrize(
+    "called, expected",
+    [
+        ("[dw].[load]", ("dw", "load")),
+        ("dw.load", ("dw", "load")),
+        ("[dw].load", ("dw", "load")),
+        ("dw.[Load_2]", ("dw", "Load_2")),
+    ],
+)
+def test_procedure_key_reads_bracketed_and_plain_names(
+    called: str, expected: tuple[str, str]
+) -> None:
+    assert procedure_key(called) == expected
+    data = with_procedure()
+    acts(data)[4]["typeProperties"]["storedProcedureName"] = called
+    assert validate(data) == []
+
+
+def test_procedure_note_is_cleaned_and_cut() -> None:
+    def noisy(called: str) -> tuple[int, str]:
+        return 1, "a\x1b[31m" + "b" * 300
+
+    run = run_local(with_procedure(), {}, Fake(), run_procedure=noisy)
+    record = next(r for r in run.records if r.activity == "p")
+    assert record.message == "a\\x1b[31m" + "b" * 194 + "..."
+
+
+def test_procedure_activity_needs_a_failure_path() -> None:
+    data = with_procedure()
+    del acts(data)[-1]
+    assert validate(data) == ["activity p has no failure path"]
+
+
+def test_run_refuses_a_procedure_without_a_procedure_runner() -> None:
+    with refuse("activity p has type SqlServerStoredProcedure, which the local run"):
+        run_local(with_procedure(), {}, Fake())
+
+
+def test_procedure_activity_runs_and_records_rows_and_note() -> None:
+    proc = FakeProcedure()
+    run = run_local(with_procedure(), {}, Fake(), run_procedure=proc)
+    record = next(r for r in run.records if r.activity == "p")
+    assert (record.status, record.rows, record.message) == ("Succeeded", 5, "twin note")
+    assert proc.calls == ["[dw].[load]"]
+    assert statuses(run)["fp"] == "Skipped"
+    assert run.exit_code == 0
+
+
+def test_procedure_failure_takes_its_failure_branch() -> None:
+    run = run_local(with_procedure(), {}, Fake(), run_procedure=FakeProcedure(True))
+    assert statuses(run)["p"] == "Failed"
+    assert statuses(run)["fp"] == "Failed"
+    record = next(r for r in run.records if r.activity == "p")
+    assert record.message == "proc broke"
+    assert run.exit_code == 1
+
+
+def test_procedure_step_without_a_runner_fails_the_step() -> None:
+    item = acts(with_procedure())[4]
+    record = step(item, {}, Fake())
+    assert (record.status, record.message) == ("Failed", "no procedure runner")
 
 
 def test_run_refuses_an_unknown_parameter() -> None:
