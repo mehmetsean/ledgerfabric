@@ -278,7 +278,8 @@ def scan(text: str, path: str = "DatabaseSchema.kql") -> tuple[list[Problem], Sc
         try:
             check_command(schema, bare[start:end], masked[start:end])
         except KqlError as error:
-            problems.append(Problem(path, error.rule, f"line {line}: {error}"))
+            message = f"line {line}: {clean(error, 200)}"
+            problems.append(Problem(path, error.rule, message))
     return problems, schema
 
 

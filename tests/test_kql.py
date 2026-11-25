@@ -142,6 +142,12 @@ def test_a_finding_gives_the_line_and_escapes_the_command() -> None:
     assert found[0].message == "line 3: .drop\\x1b[31m table t is not supported"
 
 
+def test_a_long_name_is_cut_in_the_message() -> None:
+    name = "n" * 5000
+    found = check_script(f".create-merge table {name} (a:text)")
+    assert found[0].message == f"line 1: table {name[:194]}..."
+
+
 def test_the_shipped_items_are_clean_and_define_the_planned_objects() -> None:
     assert check_realtime(WORKSPACE) == []
     problems, schema = scan(SCRIPT.read_text(encoding="utf-8"))
