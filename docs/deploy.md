@@ -43,7 +43,7 @@ Limits of the checker:
 - The file must hold at least one section.
 - `is_regex` must be absent or the text `"false"`. A YAML boolean is rejected. `find_key` must be a plain dotted path such as `$.a.b`.
 - Every replace value must exist for both `PPE` and `PROD`.
-- Files in an item folder that are larger than 1 MiB, are not UTF-8 or are links are skipped without a message by the text search, so hit counts and `find_replace` leave them out. For `key_value_replace`, a `.json` file of the item that cannot be read or parsed (a byte order mark, deep nesting, a repeated key, too large, a link) is reported as `parse`.
+- Files in an item folder that are larger than 1 MiB, are not UTF-8 or are links are skipped without a message by the text search, so hit counts and `find_replace` leave them out. For `key_value_replace`, the `.json` files of the item are read in sorted order until one holds the key; a file read this way that cannot be read or parsed (a byte order mark, deep nesting, a repeated key, too large, a link) is reported as `parse`.
 - fabric-cicd has its own validation, which this check does not copy. A test runs the offline function `validate_parameter_file` of fabric-cicd 1.4.0 on the shipped file for `PPE` and `PROD`. That is not a deploy.
 
 ## Text replacement model
