@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from pyspark.sql import SparkSession
 
 from ledgerfabric.shim import (
     NotebookError,
@@ -132,3 +133,9 @@ def test_property_parameters_never_crash(body: str):
     except NotebookError:
         return
     assert isinstance(found, dict)
+
+
+def test_ansi_mode_is_on_and_a_bad_cast_fails(spark: SparkSession):
+    assert spark.conf.get("spark.sql.ansi.enabled") == "true"
+    with pytest.raises(Exception, match="CAST_INVALID_INPUT"):
+        spark.sql("SELECT CAST('12.5x' AS BIGINT)").collect()
