@@ -2,6 +2,7 @@ import re
 import time
 from pathlib import Path
 
+import duckdb
 import pytest
 from hypothesis import event, given, settings
 from hypothesis import strategies as st
@@ -178,6 +179,10 @@ CASES: list[tuple[str, list[str]]] = [
     ("WITH dw AS (SELECT n FROM dw.walk) SELECT 1", []),
     (
         "WITH total AS (SELECT SUM(x) AS total, y FROM t GROUP BY y, total) SELECT 1",
+        [],
+    ),
+    (
+        "WITH c AS (SELECT a FROM t INTERSECT SELECT b, c FROM t) SELECT 1",
         [],
     ),
     ("SELECT a FROM t AS (b)", []),
@@ -373,3 +378,25 @@ def test_to_duckdb_keeps_one_schema_names_working() -> None:
 def test_to_duckdb_refuses_what_it_cannot_translate(text: str) -> None:
     with refuse("cannot translate: Unsupported query option."):
         to_duckdb(text)
+
+
+def test_to_duckdb_reads_schema_and_table_names_in_any_letter_case() -> None:
+    assert to_duckdb("SELECT 1 FROM x.T JOIN X.t ON 1 = 1").count("x.") == 0
+    assert to_duckdb("SELECT 1 FROM dw.x JOIN DW.X ON 1 = 1").count("dw") == 0
+    with refuse("table X is used with two schemas"):
+        to_duckdb("SELECT 1 FROM dw.x JOIN DBO.X ON 1 = 1")
+
+
+def test_to_duckdb_divides_integers_like_duckdb_not_like_t_sql() -> None:
+    con = duckdb.connect(":memory:")
+    assert con.execute(to_duckdb("SELECT 7 / 2")).fetchall() == [(3.5,)]
+    assert con.execute("SELECT LENGTH('ab  ')").fetchall() == [(4,)]
+    assert con.execute(to_duckdb("SELECT LEN('ab  ')")).fetchall() == [(4,)]
+    con.close()
+
+
+def test_the_shipped_twin_selects_use_no_slash() -> None:
+    twins = sorted((ROOT / "warehouse_twin").glob("*.sql"))
+    assert twins
+    for path in twins:
+        assert "/" not in strip_comments_and_strings(path.read_text(encoding="utf-8"))

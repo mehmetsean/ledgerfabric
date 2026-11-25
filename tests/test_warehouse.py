@@ -16,6 +16,7 @@ from ledgerfabric.twin import (
     MAX_SQL_BYTES,
     TWIN_NAMES,
     load_gold,
+    quoted,
     read_sql,
     run_twin,
     twin_from_lake,
@@ -279,6 +280,30 @@ def test_a_gold_column_of_an_unmapped_type_is_named(
     frame.write.format("delta").save(str(tmp_path / "Tables" / GOLD[0]))
     with refuse("gold_trial_balance.rate has type double, not mapped"):
         twin_from_lake(spark, tmp_path, TWIN)
+
+
+def test_quoted_doubles_a_double_quote_inside_a_column_name() -> None:
+    assert quoted('a"b') == '"a""b"'
+    con = duckdb.connect(":memory:")
+    con.execute(f"CREATE TABLE t ({quoted('a"b')} INTEGER)")
+    assert con.execute("SELECT name FROM pragma_table_info('t')").fetchall() == [
+        ('a"b',)
+    ]
+    con.close()
+
+
+def test_a_gold_int_column_becomes_a_duckdb_integer(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    frame = spark.createDataFrame([("2025-01", 5)], "period string, n int")
+    for name in GOLD:
+        frame.write.format("delta").save(str(tmp_path / "Tables" / name))
+    con = duckdb.connect(":memory:")
+    load_gold(con, spark, tmp_path)
+    query = "SELECT type FROM pragma_table_info('gold_trial_balance') WHERE name = 'n'"
+    assert con.execute(query).fetchall() == [("INTEGER",)]
+    assert con.execute("SELECT n FROM gold_trial_balance").fetchall() == [(5,)]
+    con.close()
 
 
 def empty_gold() -> duckdb.DuckDBPyConnection:
