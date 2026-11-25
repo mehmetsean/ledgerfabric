@@ -6,7 +6,7 @@ Status: early build. Built: the scaffold, the environment pin test, the synthbiz
 
 Fabric data engineering work is stored as item folders in Git (notebooks, pipelines, lakehouse, warehouse, eventhouse) and promoted between workspaces. Most example repos are screenshots of the portal, or code that only works inside a live workspace. A reader cannot see whether the notebooks run, whether the pipeline JSON is valid, or whether the T-SQL uses features the Fabric Warehouse lacks, without paying for capacity.
 
-ledgerfabric is planned to be one finance ledger flow, laid out the way Fabric stores items in Git, with every part that can be checked on a laptop checked there, and every part that cannot written, linted and marked "not run". Check: `make all` ends with a pass count and a printed table of what ran locally and what is "not run". `scripts/reproduce_readme.py --check` is planned to rebuild every README number.
+ledgerfabric is planned to be one finance ledger flow, laid out the way Fabric stores items in Git, with every part that can be checked on a laptop checked there, and every part that cannot be checked there written, linted and marked "not run". Check: `make all` ends with a pass count and a printed table of what ran locally and what is "not run". `scripts/reproduce_readme.py --check` is planned to rebuild every README number.
 
 ## User
 
@@ -56,11 +56,11 @@ Layers and flow:
 6. Local T-SQL strategy, no T-SQL engine: lint rules from the documented unsupported list (triggers, synonyms, materialized views, recursive queries, `FOR XML`, `SET ROWCOUNT`, `SET TRANSACTION ISOLATION LEVEL`, `CREATE USER`, enforced constraints, `vector` type), a sqlglot T-SQL parse of every file, and a DuckDB twin of the set-based SELECT bodies (kept in separate files in a portable subset). Rejected: SQL Server in colima (4 GiB, x86 image on this Mac, and it is not the Fabric dialect).
 7. Pipeline JSON validated by our own checker from the REST definition page (activity names unique, every `dependsOn` target exists, conditions in Succeeded, Failed, Skipped, Completed, graph acyclic, each Task has a failure path, `Fail` has `message` and `errorCode`). Rejected: only trusting the portal.
 8. Deploy as code with fabric-cicd (`FabricWorkspace`, `publish_all_items`, `unpublish_all_orphan_items`, `parameter.yml`). Rejected: raw REST calls. Deployment pipelines (portal stages and rules) are described in docs/deploy.md, not coded, because Learn documents them as UI and API steps with no definition file.
-9. KQL is not run locally: the emulator does not support ARM, so KQL is text plus a structural check. 10. Streaming runs in Spark locally; KQL queries get a DuckDB twin only for expected numbers. 11. One shared test fixture of synthbiz data. 12. CI runs lint, types, tests on `[self-hosted, tuzunko-local]` while private, `ubuntu-latest` after going public.
+9. KQL is not run locally: the emulator does not support ARM, so KQL is text plus a structural check. 10. Streaming is planned to run in Spark locally; KQL queries are planned to get a DuckDB twin only for expected numbers. 11. One shared test fixture of synthbiz data. 12. CI runs lint, types, tests on `[self-hosted, tuzunko-local]` while private, `ubuntu-latest` after going public.
 
 ## Modules (typed, small functions, src/ledgerfabric/)
 
-Built modules: `items.py` (read and check item folders, `check_workspace(root) -> list[Problem]`), `shim.py`, `batches.py`, `lakehouse.py` (`merge_silver`, `check_schema`, `build_gold`), `pipeline.py` (`validate`, `run_local`), `tsql.py` (`lint`, `parse`, `to_duckdb`), `twin.py` (`load_gold`, `run_twin`), `report.py`. Planned modules: `notebook.py` (parse cells, parameters), `kql.py` (`check_script`, command whitelist from the supported-commands table), `deploy.py` (parameter checker, dry run, wraps fabric-cicd), `stream.py`, `quality.py`. `mypy --strict` clean on `src/`.
+Built modules: `items.py` (read and check item folders, `check_workspace(root) -> list[Problem]`), `shim.py`, `batches.py`, `lakehouse.py` (`merge_silver`, `check_schema`, `build_gold`), `pipeline.py` (`validate`, `run_local`), `tsql.py` (`lint`, `parse`, `to_duckdb`), `twin.py` (`load_gold`, `run_twin`), `report.py`. Planned modules: `notebook.py` (parse cells, parameters), `kql.py` (`check_script`, command whitelist from the supported-commands table), `deploy.py` (parameter checker, dry run, wraps fabric-cicd), `stream.py`, `quality.py`. `mypy --strict` on `src/` is part of `make all`.
 
 ## Complexity
 
@@ -80,13 +80,13 @@ Question: for a batch sequence, how does incremental MERGE (silver and period sc
 
 ## Demo plan
 
-`make demo` runs end to end on this Mac: generate batches, interpret the pipeline JSON (notebooks run through the shim), run the DuckDB twin of the Warehouse step, write `docs/demo/index.html`: pipeline graph (Mermaid), per batch counts, gold tables, a "ran locally / not run" table. A quality notebook run, a stream replay and a benchmark table are planned additions. Design tokens copied from the synthbiz demo `:root` block, works on a phone, keyboard reachable, no external calls, browser check script at desktop and phone sizes. Every page says synthetic data. A second command runs a planted failure and shows the failure path.
+`make demo` runs end to end on this Mac: generate batches, interpret the pipeline JSON (notebooks run through the shim), run the DuckDB twin of the Warehouse step, write `docs/demo/index.html`: pipeline graph (Mermaid), per batch counts, gold tables, a "ran locally / not run" table. A quality notebook run, a stream replay and a benchmark table are planned additions. Planned for the page: design tokens copied from the synthbiz demo `:root` block, phone layout, keyboard access, no external calls, and a browser check script at desktop and phone sizes. Every page says synthetic data. A second command runs a planted failure and shows the failure path.
 
 ## Build order (planned, one feature per step)
 
 1. Scaffold (pyproject, Makefile, CI, license files, env pin test), synthbiz fixture, `items.py` checker with `.platform` rules, first notebook and lakehouse item folders. Tests: checker rules, property 5.
 2. Walking skeleton part 1: shim, batch splitter, bronze to silver MERGE, schema check, gold, benchmark script and baseline. Tests: MERGE counts, properties 1 to 3, equality, ties.
-3. Walking skeleton part 2: pipeline JSON with parameters and failure path, validator, local interpreter, `make demo` v1 and the HTML report. Tests: validator rules, property 4, planted failure. After this PR the whole flow runs locally.
+3. Walking skeleton part 2: pipeline JSON with parameters and failure path, validator, local interpreter, `make demo` v1 and the HTML report. Tests: validator rules, property 4, planted failure. After this step the whole flow runs locally.
 4. Warehouse layer: DDL, load procedure, DuckDB twin files, `tsql.py` lint and parse. Tests: lint fixtures, property 8, twin equals gold.
 5. Deploy as code: `parameter.yml`, checker and dry run, schedule definition, fabric-cicd wrapper with a fake workspace, docs/deploy.md. Tests: property 6, dry run output.
 6. Real time: stream notebook, event generator, `DatabaseSchema.kql`, queryset, `kql.py` checker. Tests: property 7, replay, KQL whitelist.
@@ -103,7 +103,7 @@ Default is a dry run that prints the plan. It needs `--execute`. Credentials com
 - Nothing ran on a real Fabric workspace. Fabric Runtime 2.0 (Spark 4.1, Delta 4.2, Java 21, Python 3.13) differs from the local pins: the Spark line is the same (4.1), the local Delta version is 4.1.0 and not 4.2.
 - No local T-SQL engine for the Fabric dialect, no Kusto emulator: the Kusto emulator page says ARM processors are not supported, the image is several GB and wants 4 GB memory. So T-SQL is linted, parsed and partly run in DuckDB (a different dialect), and KQL is checked structurally only. Both are marked "not run".
 - Several Learn features are preview (Warehouse Git integration, Warehouse deployment pipelines, OneLake data access roles) and may change.
-- The pipeline `parameters` block and the schedule file format are not in the Learn definition table I read; they come from the ADF style schema and the fabric-cicd example, and are confirmed only by the proof run or a real export.
+- The pipeline `parameters` block and the schedule file format are not in the Learn definition table that was read; they come from the ADF style schema and the fabric-cicd example, and are confirmed only by the proof run or a real export.
 - Local timings, Spark local mode, one machine. No capacity unit, V-Order or Native Execution Engine claims. Planted noise rates are not observed rates.
 - Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 
