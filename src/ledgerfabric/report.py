@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from html import escape
 from typing import Any
 
-from ledgerfabric.pipeline import PipelineRun, topological_order
+from ledgerfabric.pipeline import PROCEDURE_TYPE, PipelineRun, topological_order
 
 NODE_W = 180
 NODE_H = 44
@@ -20,10 +20,20 @@ STATUS_ROWS = [
     ("Pipeline JSON validator", "ran locally"),
     ("Pipeline interpreter with the failure path", "ran locally"),
     ("Bronze, silver and gold notebooks in local Spark", "ran locally"),
+    ("T-SQL lint and parse of the Warehouse files", "ran locally"),
+    ("DuckDB twin of the Warehouse load selects", "ran locally"),
     ("Pipeline on Microsoft Fabric", "not run"),
     ("Notebooks on Microsoft Fabric", "not run"),
-    ("Quality checks and the Warehouse load procedure", "planned"),
+    ("Warehouse DDL on a Fabric Warehouse", "not run"),
+    ("dw.usp_load_ledger execution", "not run"),
+    ("Quality checks", "planned"),
 ]
+WAREHOUSE_NOTE = (
+    "Warehouse step: the local run executes the DuckDB twin of the SELECT "
+    "statements inside dw.usp_load_ledger. The procedure itself, its MERGE, "
+    "DELETE and INSERT statements and the table DDL have not run on any engine. "
+    "The row count of that step is the number of rows the twin selects returned."
+)
 
 TOKENS = """
 :root {
@@ -286,6 +296,8 @@ def render_page(
         f"<pre>{escape(mermaid_text(data))}</pre></details>",
         "<h2>Runs</h2>",
     ]
+    if any(a["type"] == PROCEDURE_TYPE for a in activities_of(data)):
+        sections.append(f"<p>{escape(WAREHOUSE_NOTE)}</p>")
     for batch_id, run in runs:
         outcome = "failed, exit code 1" if run.failed else "succeeded, exit code 0"
         sections.append(run_table(run, f"Batch {batch_id}: {outcome}", show_seconds))

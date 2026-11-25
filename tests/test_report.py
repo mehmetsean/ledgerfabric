@@ -10,6 +10,7 @@ from ledgerfabric.report import (
     DISCLAIMER,
     STATUS_ROWS,
     TABLE_ROWS,
+    WAREHOUSE_NOTE,
     TableView,
     depths,
     mermaid_text,
@@ -43,6 +44,8 @@ def test_depths_follow_the_longest_path() -> None:
     assert found["nb_gold_build"] == 2
     assert found["fail_gold"] == 3
     assert found["fail_bronze"] == 1
+    assert found["wh_load_ledger"] == 3
+    assert found["fail_warehouse"] == 4
 
 
 def test_mermaid_text_lists_every_edge() -> None:
@@ -50,14 +53,17 @@ def test_mermaid_text_lists_every_edge() -> None:
     assert lines[0] == "flowchart LR"
     assert "  nb_bronze_load --> nb_silver_merge" in lines
     assert "  nb_gold_build -. Failed .-> fail_gold" in lines
-    assert len(lines) == 6
+    assert "  nb_gold_build --> wh_load_ledger" in lines
+    assert "  wh_load_ledger -. Failed .-> fail_warehouse" in lines
+    assert len(lines) == 8
 
 
 def test_svg_has_a_node_per_activity_and_a_dashed_edge_per_failure_path() -> None:
     svg = pipeline_svg(DATA)
-    assert svg.count("<rect") == 6
-    assert svg.count("edge-failed") == 3
-    assert svg.count("<line") == 5
+    assert svg.count("<rect") == 8
+    assert svg.count("edge-failed") == 4
+    assert svg.count("<line") == 7
+    assert ">SqlServerStoredProcedure</text>" in svg
     assert 'role="img"' in svg
 
 
@@ -73,6 +79,26 @@ def test_page_escapes_text_and_states_the_notices() -> None:
     assert 'name="viewport"' in page
     ok = render_page("T", DATA, [("b", sample_run(False))], [])
     assert "succeeded, exit code 0" in ok
+
+
+def test_warehouse_note_is_shown_only_with_a_procedure_activity() -> None:
+    page = render_page("T", DATA, [], [])
+    assert f"<p>{WAREHOUSE_NOTE}</p>" in page
+    assert "have not run on any engine" in WAREHOUSE_NOTE
+    assert "DuckDB twin" in WAREHOUSE_NOTE
+    plain = json.loads(json.dumps(DATA))
+    plain["properties"]["activities"] = [
+        item
+        for item in plain["properties"]["activities"]
+        if item["name"] not in ("wh_load_ledger", "fail_warehouse")
+    ]
+    assert "Warehouse step" not in render_page("T", plain, [], [])
+
+
+def test_run_table_shows_the_message_of_a_step_that_succeeded() -> None:
+    record = Record("wh_load_ledger", "Succeeded", 0.5, 12, "note <x>")
+    page = render_page("T", DATA, [("b", PipelineRun({}, [record]))], [])
+    assert '<td class="num">12</td><td class="text">note &lt;x&gt;</td>' in page
 
 
 def test_seconds_column_can_be_left_out() -> None:

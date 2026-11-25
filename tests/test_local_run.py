@@ -9,12 +9,22 @@ import pytest
 from pyspark.sql import SparkSession
 
 from ledgerfabric.batches import Batch, split_batches, write_batch_files
-from ledgerfabric.local import count_rows, make_runner, notebook_folders
-from ledgerfabric.pipeline import PipelineError, PipelineRun, run_local
+from ledgerfabric.local import (
+    TWIN_NOTE,
+    count_rows,
+    hide_root,
+    make_procedure_runner,
+    make_runner,
+    notebook_folders,
+    procedure_names,
+)
+from ledgerfabric.pipeline import PipelineError, PipelineRun, clean, run_local
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE = ROOT / "workspace"
 PIPELINE = WORKSPACE / "pl_ledger_daily.DataPipeline" / "pipeline-content.json"
+TWIN = ROOT / "warehouse_twin"
+WAREHOUSE = WORKSPACE / "wh_ledger.Warehouse"
 SILVER_COUNTS = {
     "silver_journal_lines": 304,
     "silver_ar_invoices": 30,
@@ -59,10 +69,12 @@ def good_run(
     root = new_lake(tmp_path_factory.mktemp("pipeline_lake"))
     batches, _ = split_batches(source_dir, seed=42)
     runner = make_runner(WORKSPACE, root, spark)
+    procedure = make_procedure_runner(WORKSPACE, root, spark, TWIN)
     runs = []
     for batch in batches:
         write_batch_files(batch, root / "Files" / "batches")
-        runs.append(run_local(PIPELINE, {"batch_id": batch.batch_id}, runner))
+        params = {"batch_id": batch.batch_id}
+        runs.append(run_local(PIPELINE, params, runner, run_procedure=procedure))
     return root, batches, runs
 
 
@@ -77,10 +89,37 @@ def test_every_batch_runs_clean(good_run: GoodRun) -> None:
             "nb_bronze_load": "Succeeded",
             "nb_silver_merge": "Succeeded",
             "nb_gold_build": "Succeeded",
+            "wh_load_ledger": "Succeeded",
             "fail_bronze": "Skipped",
             "fail_silver": "Skipped",
             "fail_gold": "Skipped",
+            "fail_warehouse": "Skipped",
         }
+
+
+def test_warehouse_step_counts_the_twin_rows_and_says_what_ran(
+    good_run: GoodRun, spark: SparkSession
+) -> None:
+    _, _, runs = good_run
+    record = next(r for r in runs[-1].records if r.activity == "wh_load_ledger")
+    assert record.message == TWIN_NOTE
+    assert "did not run" in record.message
+    assert record.error_code == ""
+    root, _, _ = good_run
+    trial, ap, ar = (
+        spark.read.format("delta").load(str(root / "Tables" / name)).collect()
+        for name in ("gold_trial_balance", "gold_ap_open_items", "gold_ar_open_items")
+    )
+    assert trial and ap and ar
+    dates = {row[key] for row in ap + ar for key in ("invoice_date", "due_date")}
+    keys = [
+        {row["account_id"] for row in trial},
+        {row["vendor_id"] for row in ap},
+        {row["customer_id"] for row in ar},
+        dates,
+    ]
+    facts = len(trial) + len(ap) + len(ar)
+    assert record.rows == facts + sum(len(found) for found in keys)
 
 
 def test_bronze_rows_equal_the_batch_rows(good_run: GoodRun) -> None:
@@ -196,15 +235,19 @@ def test_planted_failure_takes_the_failure_branch(
 ) -> None:
     root = new_lake(tmp_path)
     runner = make_runner(WORKSPACE, root, spark)
-    run = run_local(PIPELINE, {"batch_id": "batch_999_2099-12"}, runner)
+    procedure = make_procedure_runner(WORKSPACE, root, spark, TWIN)
+    params = {"batch_id": "batch_999_2099-12"}
+    run = run_local(PIPELINE, params, runner, run_procedure=procedure)
     seen = {r.activity: r.status for r in run.records}
     assert seen == {
         "nb_bronze_load": "Failed",
         "nb_silver_merge": "Skipped",
         "nb_gold_build": "Skipped",
+        "wh_load_ledger": "Skipped",
         "fail_bronze": "Failed",
         "fail_silver": "Skipped",
         "fail_gold": "Skipped",
+        "fail_warehouse": "Skipped",
     }
     branch = next(r for r in run.records if r.activity == "fail_bronze")
     assert branch.error_code == "LF_BRONZE"
@@ -241,3 +284,145 @@ def test_unknown_notebook_name_reports_zero_rows(
     (folder / "notebook-content.py").write_text(text, encoding="utf-8")
     runner = make_runner(tmp_path / "workspace", new_lake(tmp_path / "lake"), spark)
     assert runner("abc", {"batch_id": "y"}) == 0
+
+
+def test_procedure_runner_refuses_an_unknown_procedure(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    run = make_procedure_runner(WORKSPACE, new_lake(tmp_path), spark, TWIN)
+    for called in (
+        "[dw].[nope]",
+        "[nope].[usp_load_ledger]",
+        "usp_load_ledger",
+        "a.b.c",
+        "[dw].[usp_load]",
+        "[dw].[usp_load_ledger_2]",
+        "[DW].[usp_load_ledger]",
+        "[dw].[USP_LOAD_LEDGER]",
+        "[..].[usp_load_ledger]",
+        "[dw].[usp_load_ledger]\n",
+        "",
+    ):
+        with refuse(f"no procedure {clean(called)} in the workspace"):
+            run(called)
+
+
+def warehouse_with(tmp_path: Path, name: str) -> Path:
+    folder = tmp_path / "ws" / "wh.Warehouse" / "dw" / "StoredProcedures"
+    folder.mkdir(parents=True)
+    (folder / f"{name}.sql").write_text("SELECT 1;", encoding="utf-8")
+    return tmp_path / "ws"
+
+
+def test_procedure_names_are_read_from_the_folders(tmp_path: Path) -> None:
+    workspace = warehouse_with(tmp_path, "other")
+    folder = workspace / "wh.Warehouse" / "dw" / "StoredProcedures"
+    (folder / "linked.sql").symlink_to(folder / "other.sql")
+    (folder / "folder.sql").mkdir()
+    (folder / "note.txt").write_text("x", encoding="utf-8")
+    assert procedure_names(workspace) == {("dw", "other")}
+    assert procedure_names(WORKSPACE) == {("dw", "usp_load_ledger")}
+    assert procedure_names(tmp_path / "none") == set()
+
+
+def test_a_procedure_without_a_twin_is_refused(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    workspace = warehouse_with(tmp_path, "other")
+    run = make_procedure_runner(workspace, new_lake(tmp_path / "lake"), spark, TWIN)
+    with refuse("procedure dw.other has no local twin"):
+        run("dw.other")
+
+
+def test_bracketed_and_plain_names_run_the_same_twin(
+    good_run: GoodRun, spark: SparkSession
+) -> None:
+    root, _, runs = good_run
+    run = make_procedure_runner(WORKSPACE, root, spark, TWIN)
+    record = next(r for r in runs[-1].records if r.activity == "wh_load_ledger")
+    assert run("dw.usp_load_ledger") == (record.rows, TWIN_NOTE)
+    assert run("[dw].usp_load_ledger") == (record.rows, TWIN_NOTE)
+
+
+def test_a_missing_twin_file_fails_the_step_with_a_short_message(
+    good_run: GoodRun, spark: SparkSession, tmp_path: Path
+) -> None:
+    root, _, _ = good_run
+    run = make_procedure_runner(WORKSPACE, root, spark, tmp_path)
+    with refuse("cannot read dim_account.sql: No such file or directory"):
+        run("[dw].[usp_load_ledger]")
+
+
+def test_other_errors_hide_the_lake_path(
+    spark: SparkSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = new_lake(tmp_path)
+
+    def broken(*args: object) -> None:
+        raise RuntimeError(f"cannot open file:{root}/Tables/x and {root}/y")
+
+    monkeypatch.setattr("ledgerfabric.local.twin_from_lake", broken)
+    run = make_procedure_runner(WORKSPACE, root, spark, TWIN)
+    with refuse("cannot open <lake>/Tables/x and <lake>/y"):
+        run("[dw].[usp_load_ledger]")
+
+
+def test_hide_root_covers_the_link_and_the_real_folder(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    text = f"a file:{real.resolve()}/t b {link}/u c file:{link}/v d {real.resolve()}"
+    assert hide_root(text, link) == "a <lake>/t b <lake>/u c <lake>/v d <lake>"
+    assert hide_root("nothing here", link) == "nothing here"
+
+
+def test_warehouse_failure_takes_its_failure_branch(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    root = new_lake(tmp_path)
+    runner = make_runner(WORKSPACE, root, spark)
+    procedure = make_procedure_runner(WORKSPACE, root, spark, TWIN)
+    data = json.loads(PIPELINE.read_text(encoding="utf-8"))
+    for item in data["properties"]["activities"]:
+        if item["name"] == "wh_load_ledger":
+            item["dependsOn"] = []
+    run = run_local(data, {"batch_id": "b1"}, runner, run_procedure=procedure)
+    seen = {r.activity: r.status for r in run.records}
+    assert seen["wh_load_ledger"] == "Failed"
+    assert seen["fail_warehouse"] == "Failed"
+    failed = next(r for r in run.records if r.activity == "wh_load_ledger")
+    assert failed.message == "gold table gold_trial_balance is missing"
+    branch = next(r for r in run.records if r.activity == "fail_warehouse")
+    assert branch.error_code == "LF_WAREHOUSE"
+    assert branch.message == "Step wh_load_ledger failed for batch b1"
+    assert seen["fail_gold"] == "Skipped"
+    assert run.exit_code == 1
+
+
+def test_repo_pipeline_needs_a_procedure_runner(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    runner = make_runner(WORKSPACE, new_lake(tmp_path), spark)
+    with refuse("activity wh_load_ledger has type SqlServerStoredProcedure"):
+        run_local(PIPELINE, {}, runner)
+
+
+def test_the_pipeline_activity_points_at_the_warehouse_item() -> None:
+    platform = json.loads((WAREHOUSE / ".platform").read_text(encoding="utf-8"))
+    data = json.loads(PIPELINE.read_text(encoding="utf-8"))
+    found = [
+        item
+        for item in data["properties"]["activities"]
+        if item["type"] == "SqlServerStoredProcedure"
+    ]
+    assert len(found) == 1
+    assert found[0]["typeProperties"] == {
+        "storedProcedureName": "[dw].[usp_load_ledger]"
+    }
+    service = found[0]["linkedService"]
+    assert service["name"] == platform["metadata"]["displayName"] == "wh_ledger"
+    assert service["properties"]["typeProperties"] == {
+        "artifactId": platform["config"]["logicalId"],
+        "workspaceId": "00000000-0000-0000-0000-000000000000",
+    }
