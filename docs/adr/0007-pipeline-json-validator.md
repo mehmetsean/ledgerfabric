@@ -16,4 +16,6 @@ Complexity: A activities and D dependency entries. Name, target and condition ch
 
 Check: `tests/test_pipeline.py` has a broken fixture per rule, a property test (random acyclic graphs pass, one back edge fails), a differential test against a naive reference and a never-raises test on random input.
 
+Expressions: only two forms are read, the whole value `@pipeline().parameters.<name>` in a notebook parameter and the text form `@{pipeline().parameters.<name>}` in a notebook parameter or a `Fail` message. Nested paths (`.p.y`, `.p['y']`) and any other leftover `@pipeline(` or `@{` text are refused by the validator. Supporting nested paths is planned only if a parameter of type `object` is added to the pipeline.
+
 Consequence: more activity types (for example a copy or a stored procedure activity) are planned with the Warehouse layer and need their own rules. The local interpreter runs only notebook and `Fail` activities.

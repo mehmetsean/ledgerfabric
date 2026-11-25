@@ -118,7 +118,10 @@ def main(argv: list[str]) -> int:
         title = "ledgerfabric: local pipeline run"
         if args.fail:
             title = "ledgerfabric: local pipeline run with a planted failure"
-        page = render_page(title, data, runs, tables, not args.stable)
+        gold = "Gold tables"
+        if args.fail:
+            gold = f"Gold tables (after {runs[0][0]} only)"
+        page = render_page(title, data, runs, tables, not args.stable, gold)
         write_page(out, page)
     except ValueError as error:
         print(f"error: {error}", file=sys.stderr)
