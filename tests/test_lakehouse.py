@@ -1,4 +1,3 @@
-import hashlib
 import json
 import re
 from pathlib import Path
@@ -10,6 +9,7 @@ from hypothesis import strategies as st
 from pyspark.errors import PySparkException
 from pyspark.sql import SparkSession
 
+from flow_tools import SPECS, row_digest
 from ledgerfabric.lakehouse import (
     Drift,
     MergeCounts,
@@ -77,9 +77,14 @@ def test_empty_batches(spark: SparkSession, tmp_path: Path):
     assert silver(spark, tables) == {"a": (1, 2)}
 
 
-def test_merge_rejects_a_decimal_amount(spark: SparkSession, tmp_path: Path):
+@pytest.mark.parametrize("amount", ["12.5", "12.5x"])
+def test_merge_rejects_a_malformed_amount(
+    spark: SparkSession, tmp_path: Path, amount: str
+):
+    tables = tmp_path / "Tables"
     with pytest.raises(PySparkException, match="CAST_INVALID_INPUT"):
-        merge(spark, str(tmp_path / "Tables"), [("a", "12.5")], 1)
+        merge(spark, str(tables), [("a", amount)], 1)
+    assert not tables.exists()
 
 
 def test_merge_reports_drift_before_writing(spark: SparkSession, tmp_path: Path):
@@ -320,19 +325,21 @@ def test_load_spec_missing_file(tmp_path: Path):
         load_spec(tmp_path / "none.json")
 
 
-def hash_of(key: str, value: str) -> str:
-    return hashlib.sha256(f"{key}\x1f{value}".encode()).hexdigest()
+def digest(value: str) -> str:
+    return row_digest(SPEC, {"id": "a", "v": value})
 
 
-def test_tie_inside_a_batch_keeps_the_higher_hash(spark: SparkSession, tmp_path: Path):
+def test_hash_breaks_ties_only_inside_one_batch(spark: SparkSession, tmp_path: Path):
     tables = str(tmp_path / "Tables")
     counts = merge(spark, tables, [("a", "1"), ("a", "2")], 1)
     assert counts == MergeCounts(1, 1, 0, 0)
-    winner = max(["1", "2"], key=lambda v: hash_of("a", v))
+    winner = max(["1", "2"], key=digest)
     assert silver(spark, tables) == {"a": (int(winner), 1)}
 
 
-def test_tie_across_batches_keeps_the_first_row(spark: SparkSession, tmp_path: Path):
+def test_same_sequence_across_loads_keeps_the_first_row(
+    spark: SparkSession, tmp_path: Path
+):
     tables = str(tmp_path / "Tables")
     merge(spark, tables, [("a", "1")], 3)
     counts = merge(spark, tables, [("a", "2")], 3)
@@ -355,3 +362,32 @@ def test_versions_around_unchanged_and_empty_merges(
     assert version(spark, tables) == start
     assert merge(spark, tables, [("a", "1")], 2) == MergeCounts(1, 0, 0, 1)
     assert silver(spark, tables) == {"a": (1, 1)}
+
+
+def test_higher_sequence_wins_even_with_a_lower_hash(
+    spark: SparkSession, tmp_path: Path
+):
+    tables = str(tmp_path / "Tables")
+    low, high = sorted(["1", "2"], key=digest)
+    merge(spark, tables, [("a", high)], 1)
+    assert merge(spark, tables, [("a", low)], 2) == MergeCounts(1, 0, 1, 0)
+    assert silver(spark, tables) == {"a": (int(low), 2)}
+
+
+def test_gold_open_items_edge_cases(spark: SparkSession, tmp_path: Path):
+    tables = str(tmp_path / "Tables")
+    rows: dict[str, list[dict[str, str]]] = {name: [] for name in SPECS}
+    rows["ar_invoices"] = [
+        {"invoice_id": "A1", "customer_id": "C1", "amount_cents": "100"},
+        {"invoice_id": "A2", "customer_id": "C1", "amount_cents": "100"},
+    ]
+    rows["ar_receipts"] = [
+        {"receipt_id": "R1", "invoice_id": "A1", "amount_cents": "150"},
+        {"receipt_id": "R2", "invoice_id": "NONE", "amount_cents": "40"},
+    ]
+    for name, spec in SPECS.items():
+        frame = rows_to_frame(spark, rows[name], list(spec.columns))
+        merge_silver(spark, tables, name, spec, frame, 1)
+    build_gold(spark, tables)
+    ar = spark.read.format("delta").load(f"{tables}/gold_ar_open_items").collect()
+    assert [(r["invoice_id"], r["open_cents"]) for r in ar] == [("A2", 100)]

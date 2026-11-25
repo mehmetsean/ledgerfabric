@@ -1,3 +1,4 @@
+import hashlib
 from pathlib import Path
 
 from pyspark.sql import SparkSession
@@ -35,3 +36,8 @@ def snapshot(spark: SparkSession, tables: str) -> dict[str, list[tuple[object, .
         frame = spark.read.format("delta").load(f"{tables}/{name}")
         result[name] = sorted(tuple(r) for r in frame.collect())
     return result
+
+
+def row_digest(spec: TableSpec, cells: dict[str, str]) -> str:
+    text = "\x1f".join(cells.get(name, "\x00") for name in spec.columns)
+    return hashlib.sha256(text.encode()).hexdigest()

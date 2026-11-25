@@ -3,6 +3,7 @@ import json
 import random
 import re
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ KEYS = {
     "ap_payments": "payment_id",
 }
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+REQUIRED = {"journal_lines": ["memo"]}
 AMEND_SUFFIX = " (amended)"
 
 Row = dict[str, str]
@@ -39,25 +41,42 @@ class Batch:
 
 
 def read_csv(path: Path, table: str) -> tuple[list[str], list[Row]]:
+    rows: list[Row] = []
     try:
         with path.open(encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
             columns = list(reader.fieldnames or [])
-            rows = list(reader)
+            for needed in [KEYS[table], TABLE_DATES[table], *REQUIRED.get(table, [])]:
+                if needed not in columns:
+                    raise BatchError(f"{path.name} has no column {needed}")
+            for row in reader:
+                check_row(row, table, f"{path.name} line {reader.line_num}")
+                rows.append(row)
     except OSError as error:
         raise BatchError(f"cannot read {path.name}: {error.strerror}") from error
     except UnicodeDecodeError as error:
         raise BatchError(f"{path.name} is not valid UTF-8: {error}") from error
     except csv.Error as error:
         raise BatchError(f"{path.name} is not valid csv: {error}") from error
-    for needed in (KEYS[table], TABLE_DATES[table]):
-        if needed not in columns:
-            raise BatchError(f"{path.name} has no column {needed}")
-    for number, row in enumerate(rows, start=2):
-        values = [row[KEYS[table]], row[TABLE_DATES[table]]]
-        if None in row.values() or not all(values) or not DATE.fullmatch(values[1]):
-            raise BatchError(f"{path.name} line {number} is missing a value")
     return columns, rows
+
+
+def check_row(row: dict[str | Any, Any], table: str, where: str) -> None:
+    if None in row:
+        raise BatchError(f"{where} has more fields than the header")
+    if None in row.values():
+        raise BatchError(f"{where} has fewer fields than the header")
+    key, day = row[KEYS[table]], row[TABLE_DATES[table]]
+    if not key or not day:
+        raise BatchError(f"{where} is missing a value")
+    try:
+        valid = DATE.fullmatch(day) is not None
+        if valid:
+            date.fromisoformat(day)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise BatchError(f"{where} has an invalid date")
 
 
 def split_batches(

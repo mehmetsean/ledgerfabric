@@ -31,7 +31,9 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](docs/adr/0013-local-stack-pin.md).
 - Silver `_batch_seq` can differ between load orders when a replayed row is identical (an equal hash is a no-op), so order checks compare the table columns without it. See [docs/shim.md](docs/shim.md) for the path mapping limits.
 - The bronze file hash and period scoped gold from the spec are not built.
-- Ties: inside one batch, two rows with the same key keep the one with the higher row hash. Across two loads with the same sequence number and different hashes, the row loaded first stays (the merge condition is a strictly higher sequence). The baseline breaks ties the same way inside a batch.
+- Ties: the row hash breaks ties only inside one batch (the higher hash is kept). Across batches a higher sequence number with different content always wins, whatever the hash. Two loads with the same sequence number and different content keep the row loaded first. The baseline breaks ties inside a batch the same way.
+- Values are checked only by their types. An amount such as `12.5` or `12.5x` makes the cast fail and the batch is not written, so no null amount reaches silver or the trial balance. Dates are checked in the batch splitter, not in later layers.
+- Open items: an invoice paid for more than its amount is dropped from the open items list, and a payment or receipt whose invoice id matches no invoice is ignored.
 - The order test loads all 6 orders of 3 batches, not larger sets.
 - The equality check compares the final state only, not the state after each batch.
 - All data is synthetic. See [DATA.md](DATA.md).

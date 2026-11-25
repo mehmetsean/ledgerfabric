@@ -1,5 +1,4 @@
 import csv
-import hashlib
 import shutil
 from collections import defaultdict
 from pathlib import Path
@@ -9,7 +8,7 @@ from baseline import full_reload
 from pyspark.sql import SparkSession
 from run import frames_equal
 
-from flow_tools import ROOT, SPECS
+from flow_tools import ROOT, SPECS, row_digest
 from ledgerfabric.batches import (
     AMEND_SUFFIX,
     Batch,
@@ -179,10 +178,8 @@ def test_baseline_breaks_ties_like_the_merge(
     amounts = [r["amount_cents"] for r in tied.filter("receipt_id = 'R-TIE'").collect()]
 
     def digest(amount: int) -> str:
-        names = SPECS["ar_receipts"].columns
         cells = {"receipt_id": "R-TIE", "amount_cents": str(amount)}
-        text = "\x1f".join(cells.get(name, "\x00") for name in names)
-        return hashlib.sha256(text.encode()).hexdigest()
+        return row_digest(SPECS["ar_receipts"], cells)
 
     winner = max([111, 222], key=digest)
     assert amounts == [winner]

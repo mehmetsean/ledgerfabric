@@ -152,7 +152,7 @@ def test_empty_source_gives_no_batches(tmp_path: Path):
         (
             "ar_invoices",
             "invoice_id,invoice_date\nA1\n",
-            "ar_invoices.csv line 2 is missing a value",
+            "ar_invoices.csv line 2 has fewer fields than the header",
         ),
         (
             "ar_invoices",
@@ -167,12 +167,27 @@ def test_empty_source_gives_no_batches(tmp_path: Path):
         (
             "ar_invoices",
             "invoice_id,invoice_date\nA1,../../x\n",
-            "ar_invoices.csv line 2 is missing a value",
+            "ar_invoices.csv line 2 has an invalid date",
         ),
         (
             "ar_invoices",
             "invoice_id,invoice_date\nA1,2025\n",
-            "ar_invoices.csv line 2 is missing a value",
+            "ar_invoices.csv line 2 has an invalid date",
+        ),
+        (
+            "ar_invoices",
+            "invoice_id,invoice_date\nA1,2025-13-99\n",
+            "ar_invoices.csv line 2 has an invalid date",
+        ),
+        (
+            "ar_invoices",
+            "invoice_id,invoice_date\nA1,2025-01-01\nA2,2025-01-02,extra\n",
+            "ar_invoices.csv line 3 has more fields than the header",
+        ),
+        (
+            "journal_lines",
+            "line_id,posting_date\nL1,2025-01-01\n",
+            "journal_lines.csv has no column memo",
         ),
         ("ar_invoices", "", "ar_invoices.csv has no column invoice_id"),
     ],
