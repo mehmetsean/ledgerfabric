@@ -5,6 +5,7 @@ import re
 import runpy
 import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -678,3 +679,38 @@ def test_deploy_doc_lists_every_rule_and_the_real_plan() -> None:
     assert block.splitlines() == checked_plan(WORKSPACE, good(), "PPE")
     assert "\nplan:\n" in (ROOT / "Makefile").read_text(encoding="utf-8")
     assert "make plan" in doc
+
+
+def test_plan_reports_an_unlistable_folder(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(deploy, "list_dir", lambda folder: None)
+    with pytest.raises(DeployError, match=re.escape("cannot list the deploy folder")):
+        checked_plan(root, good(), "PPE")
+
+
+@settings(max_examples=15, deadline=None)
+@given(
+    folder_mode=st.sampled_from([0o000, 0o111, 0o444, 0o555, 0o755]),
+    file_mode=st.sampled_from([0o000, 0o222, 0o444, 0o644]),
+    root_mode=st.sampled_from([0o000, 0o555, 0o755]),
+)
+def test_checks_never_raise_on_odd_permissions(
+    folder_mode: int, file_mode: int, root_mode: int
+) -> None:
+    with tempfile.TemporaryDirectory() as name:
+        base = Path(name) / "ws"
+        shutil.copytree(WORKSPACE, base)
+        files = [p for p in (base / PIPE).rglob("*") if p.is_file()]
+        for path in files:
+            path.chmod(file_mode)
+        (base / PIPE).chmod(folder_mode)
+        base.chmod(root_mode)
+        try:
+            check_parameters(good(), base)
+            checked_plan(base, good(), "PPE")
+        except DeployError:
+            pass
+        finally:
+            base.chmod(0o755)
+            (base / PIPE).chmod(0o755)

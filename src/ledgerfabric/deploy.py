@@ -1,5 +1,6 @@
 import json
 import re
+import stat
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -9,7 +10,14 @@ from typing import Any
 
 import yaml
 
-from ledgerfabric.items import GUID, ITEM_TYPES, Problem, check_workspace
+from ledgerfabric.items import (
+    GUID,
+    ITEM_TYPES,
+    Problem,
+    check_workspace,
+    list_dir,
+    look,
+)
 from ledgerfabric.pipeline import clean
 
 ENVIRONMENTS = ("PPE", "PROD")
@@ -59,10 +67,20 @@ def parse_yaml(text: str) -> Any:
         raise DeployError("the YAML text is too deep or has a bad key") from None
 
 
+def kind_of(path: Path) -> str:
+    info = look(path)
+    if info is None or stat.S_ISLNK(info.st_mode):
+        return "other"
+    if stat.S_ISDIR(info.st_mode):
+        return "dir"
+    return "file" if stat.S_ISREG(info.st_mode) else "other"
+
+
 def read_text(path: Path) -> str | None:
+    info = look(path)
+    if kind_of(path) != "file" or info is None or info.st_size > MAX_FILE_BYTES:
+        return None
     try:
-        if path.is_symlink() or path.stat().st_size > MAX_FILE_BYTES:
-            return None
         return path.read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError):
         return None
@@ -88,16 +106,19 @@ def item_folder(root: Path, name: object, kind: object) -> Path | None:
     if kind not in ITEM_TYPES or "/" in name or "\\" in name or name.startswith("."):
         return None
     folder = root / f"{name}.{kind}"
-    if folder.is_symlink() or not folder.is_dir():
+    if kind_of(folder) != "dir":
         return None
     return folder
 
 
 def item_folders(root: Path) -> list[Path]:
+    children = list_dir(root)
+    if children is None:
+        raise DeployError("cannot list the deploy folder")
     found = []
-    for path in sorted(root.iterdir()):
+    for path in children:
         suffix = path.suffix.removeprefix(".")
-        if path.is_dir() and not path.is_symlink() and suffix in ITEM_TYPES:
+        if kind_of(path) == "dir" and suffix in ITEM_TYPES:
             found.append(path)
     return found
 
@@ -105,7 +126,7 @@ def item_folders(root: Path) -> list[Path]:
 def item_texts(folder: Path) -> list[tuple[str, str]]:
     out = []
     for path in sorted(folder.rglob("*")):
-        text = read_text(path) if path.is_file() else None
+        text = read_text(path)
         if text is not None:
             out.append((path.relative_to(folder).as_posix(), text))
     return out

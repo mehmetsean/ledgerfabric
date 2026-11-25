@@ -7,6 +7,7 @@ Status: early build. Built today:
 - Six items in `workspace/`: a lakehouse, the notebooks `nb_bronze_load`, `nb_silver_merge` and `nb_gold_build`, the pipeline `pl_ledger_daily` and the Warehouse `wh_ledger`.
 - Lakehouse layer: a seeded monthly batch splitter with planted replayed and amended rows (`ledgerfabric.batches`), the silver MERGE with a schema check and the gold tables (`ledgerfabric.lakehouse`), run through the local shim (`ledgerfabric.shim`).
 - Warehouse layer: DDL for 7 tables in the schema `dw`, the load procedure `dw.usp_load_ledger`, a T-SQL lint and parse (`ledgerfabric.tsql`) and a DuckDB twin of the load SELECT statements (`ledgerfabric.twin`, `warehouse_twin/`). See [docs/warehouse.md](docs/warehouse.md).
+- Deploy as code: `workspace/parameter.yml` for the environments PPE and PROD, a schedule file in `deploy/`, a parameter checker, a dry run plan (`make plan`) and a wrapper around fabric-cicd that is tested against a fake workspace (`ledgerfabric.deploy`). See [docs/deploy.md](docs/deploy.md).
 - Pipeline: the validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`.
 - Checks: the item folder checker (`ledgerfabric.items`), the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture and a benchmark script with a full reload baseline.
 
@@ -30,6 +31,10 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 - Bronze, silver and gold notebooks in local Spark: ran locally
 - T-SQL lint and parse of the Warehouse files: ran locally
 - DuckDB twin of the Warehouse load selects: ran locally
+- Parameter file checker, schedule file checker and deploy plan: ran locally
+- fabric-cicd wrapper against a fake workspace: ran locally
+- Deploy with fabric-cicd to a workspace: not run
+- Pipeline schedule on Microsoft Fabric: not run
 - Pipeline on Microsoft Fabric: not run
 - Notebooks on Microsoft Fabric: not run
 - Warehouse DDL on a Fabric Warehouse: not run
@@ -43,7 +48,8 @@ The same table is on the demo pages. The pipeline definition is described in [do
 1. Install: `make setup`
 2. Run the checks: `make all`
 3. Run the whole flow and write the page `docs/demo/index.html`: `make demo`
-4. Run the planted failure and write `docs/demo/failure.html`: `make demo-fail` (it passes when the run exits with 1)
+4. Print the deploy plan for both environments: `make plan`
+5. Run the planted failure and write `docs/demo/failure.html`: `make demo-fail` (it passes when the run exits with 1)
 
 The demo pages load nothing from outside and leave out run times, so `make demo` does not change the committed pages. `tests/test_report.py` checks the committed pages for outside links and local paths. A browser check is not part of this repo.
 
@@ -60,6 +66,7 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](docs/adr/0013-local-stack-pin.md).
 - Silver `_batch_seq` can differ between load orders when a replayed row is identical (an equal hash is a no-op), so order checks compare the table columns without it. See [docs/shim.md](docs/shim.md) for the path mapping limits.
 - The pipeline `parameters` block and the `TridentNotebook` and `Fail` activity shapes are written from the Microsoft Learn definition pages and the Data Factory style; they are not confirmed by an export or by a Fabric run, see [docs/pipeline.md](docs/pipeline.md) and [docs/adr/0007-pipeline-json-validator.md](docs/adr/0007-pipeline-json-validator.md).
+- The schedule file format and the `parameter.yml` checks are not confirmed by Fabric or by the fabric-cicd validation. The deploy wrapper never ran against a real workspace, see [docs/deploy.md](docs/deploy.md).
 - The pipeline step `wh_load_ledger` runs only the DuckDB twin locally. The procedure, its `MERGE`, `DELETE` and `INSERT` statements and the table DDL are linted and parsed, never run. The shape of the stored procedure activity in the pipeline JSON is written from the Data Factory style and is not confirmed by an export.
 - T-SQL integer division and `LEN` differ in DuckDB: `7 / 2` is 3 in T-SQL and 3.5 in DuckDB, and `LEN` ignores trailing spaces only in T-SQL. The shipped twin SELECTs use no slash. The T-SQL values are documented behavior, not run here. See [docs/warehouse.md](docs/warehouse.md).
 - The T-SQL lint is a text scan with 10 rules and does not read text inside strings. DuckDB is another dialect than the Fabric Warehouse. See the limits in [docs/warehouse.md](docs/warehouse.md) and the decisions in [docs/adr/0004-gold-in-lakehouse.md](docs/adr/0004-gold-in-lakehouse.md), [docs/adr/0005-warehouse-business-keys.md](docs/adr/0005-warehouse-business-keys.md) and [docs/adr/0006-local-tsql-strategy.md](docs/adr/0006-local-tsql-strategy.md).
