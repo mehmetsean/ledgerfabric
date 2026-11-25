@@ -1,0 +1,400 @@
+import json
+import re
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from ledgerfabric.items import GUID, ITEM_TYPES, Problem, check_workspace
+from ledgerfabric.pipeline import clean
+
+ENVIRONMENTS = ("PPE", "PROD")
+SECTIONS: dict[str, tuple[str, set[str]]] = {
+    "find_replace": (
+        "find_value",
+        {"find_value", "replace_value", "is_regex", "item_type", "item_name"},
+    ),
+    "key_value_replace": (
+        "find_key",
+        {"find_key", "replace_value", "item_type", "item_name"},
+    ),
+}
+REQUIRED = ("replace_value", "item_type", "item_name")
+ZERO_GUID = "00000000-0000-0000-0000-000000000000"
+SECRET_WORDS = re.compile(r"secret|password|token", re.IGNORECASE)
+SIMPLE_PATH = re.compile(r"\$(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
+CLOCK = re.compile(r"[0-2][0-9]:[0-5][0-9]")
+MAX_FILE_BYTES = 1024 * 1024
+PARAMETER_FILE = "parameter.yml"
+SCHEDULE_KEYS = {"item", "jobType", "enabled", "configuration"}
+CONFIG_KEYS = {"type", "times", "startDateTime", "endDateTime", "localTimeZoneId"}
+
+
+class DeployError(Exception):
+    pass
+
+
+class UniqueLoader(yaml.SafeLoader):  # type: ignore[misc]
+    def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+        seen: set[Any] = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=True)
+            if key in seen:
+                raise DeployError(f"duplicate key {clean(key)} in the YAML text")
+            seen.add(key)
+        mapping: dict[Any, Any] = super().construct_mapping(node, deep)
+        return mapping
+
+
+def parse_yaml(text: str) -> Any:
+    try:
+        return yaml.load(text, Loader=UniqueLoader)
+    except yaml.YAMLError:
+        raise DeployError("the YAML text is not valid") from None
+    except (RecursionError, TypeError):
+        raise DeployError("the YAML text is too deep or has a bad key") from None
+
+
+def read_text(path: Path) -> str | None:
+    try:
+        if path.is_symlink() or path.stat().st_size > MAX_FILE_BYTES:
+            return None
+        return path.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def load_file(path: Path, parse: Any) -> Any:
+    text = read_text(path)
+    if text is None:
+        raise DeployError(f"cannot read {path.name} as small UTF-8 text")
+    return parse(text)
+
+
+def parse_json(text: str) -> Any:
+    try:
+        return json.loads(text)
+    except (ValueError, RecursionError):
+        raise DeployError("the JSON text is not valid") from None
+
+
+def item_folder(root: Path, name: object, kind: object) -> Path | None:
+    if not isinstance(name, str) or not isinstance(kind, str):
+        return None
+    if kind not in ITEM_TYPES or "/" in name or "\\" in name or name.startswith("."):
+        return None
+    folder = root / f"{name}.{kind}"
+    if folder.is_symlink() or not folder.is_dir():
+        return None
+    return folder
+
+
+def item_folders(root: Path) -> list[Path]:
+    found = []
+    for path in sorted(root.iterdir()):
+        suffix = path.suffix.removeprefix(".")
+        if path.is_dir() and not path.is_symlink() and suffix in ITEM_TYPES:
+            found.append(path)
+    return found
+
+
+def item_texts(folder: Path) -> list[tuple[str, str]]:
+    out = []
+    for path in sorted(folder.rglob("*")):
+        text = read_text(path) if path.is_file() else None
+        if text is not None:
+            out.append((path.relative_to(folder).as_posix(), text))
+    return out
+
+
+def replace_text(text: str, find: str, replace: str) -> str:
+    return text.replace(find, replace)
+
+
+def json_value(data: Any, key_path: str) -> Any:
+    here = data
+    for part in key_path.split(".")[1:]:
+        if not isinstance(here, dict) or part not in here:
+            raise KeyError(part)
+        here = here[part]
+    return here
+
+
+def pipeline_value(folder: Path, key_path: str) -> Any:
+    for name, text in item_texts(folder):
+        if name.endswith(".json"):
+            try:
+                return json_value(parse_json(text), key_path)
+            except (KeyError, DeployError):
+                continue
+    raise KeyError(key_path)
+
+
+def check_values(label: str, values: object) -> list[Problem]:
+    if not isinstance(values, dict):
+        return [Problem(label, "replace_type", "replace_value must be a mapping")]
+    problems = []
+    for env in ENVIRONMENTS:
+        if env not in values:
+            problems.append(Problem(label, "environment", f"missing {env}"))
+    for env in sorted(values, key=str):
+        value = values[env]
+        if env not in ENVIRONMENTS:
+            problems.append(
+                Problem(label, "environment", f"unknown environment {clean(env, 40)}")
+            )
+        if not isinstance(value, str) or not value.strip():
+            problems.append(
+                Problem(label, "value_type", f"{clean(env, 40)} needs a text value")
+            )
+        elif GUID.fullmatch(value) and value != ZERO_GUID:
+            problems.append(Problem(label, "real_id", "replacement looks like an id"))
+        elif SECRET_WORDS.search(value):
+            problems.append(Problem(label, "secret_word", "replacement looks secret"))
+    return problems
+
+
+def check_target(
+    label: str, name: str, entry: dict[Any, Any], root: Path
+) -> list[Problem]:
+    kind, item = entry.get("item_type"), entry.get("item_name")
+    if not isinstance(kind, str) or kind not in ITEM_TYPES:
+        return [Problem(label, "item_type", "item_type is not a known item type")]
+    folder = item_folder(root, item, kind)
+    if folder is None:
+        return [Problem(label, "item_name", "no item folder with this name and type")]
+    find = entry[SECTIONS[name][0]]
+    if name == "key_value_replace":
+        if not SIMPLE_PATH.fullmatch(find):
+            return [Problem(label, "key_form", "find_key must look like $.a.b")]
+        try:
+            pipeline_value(folder, find)
+        except KeyError:
+            return [Problem(label, "not_found", "find_key is in no JSON file")]
+        return []
+    if not any(find in text for _, text in item_texts(folder)):
+        return [Problem(label, "not_found", "find_value is in no file of the item")]
+    return []
+
+
+def check_entry(name: str, number: int, entry: object, root: Path) -> list[Problem]:
+    label = f"{name}[{number}]"
+    if not isinstance(entry, dict):
+        return [Problem(label, "entry_type", "entry must be a mapping")]
+    find_name, allowed = SECTIONS[name]
+    problems = []
+    for key in (find_name, *REQUIRED):
+        if key not in entry:
+            problems.append(Problem(label, "missing_key", f"missing {key}"))
+    for key in sorted(entry, key=str):
+        if key not in allowed:
+            problems.append(Problem(label, "unknown_key", f"unknown key {clean(key)}"))
+    if problems:
+        return problems
+    find = entry[find_name]
+    if not isinstance(find, str) or not find.strip():
+        return [Problem(label, "text", f"{find_name} must be non-empty text")]
+    if str(entry.get("is_regex", "false")).lower() != "false":
+        return [Problem(label, "regex", "is_regex is not supported by this check")]
+    problems = check_values(label, entry["replace_value"])
+    return problems + check_target(label, name, entry, root)
+
+
+def check_parameters(data: object, root: Path) -> list[Problem]:
+    if not isinstance(data, dict):
+        return [Problem(PARAMETER_FILE, "shape", "the file must hold a mapping")]
+    problems = []
+    for name in sorted(data, key=str):
+        entries = data[name]
+        if name not in SECTIONS:
+            problems.append(
+                Problem(PARAMETER_FILE, "section", f"unknown section {clean(name, 40)}")
+            )
+        elif not isinstance(entries, list):
+            problems.append(Problem(name, "section_type", "section must be a list"))
+        else:
+            for number, entry in enumerate(entries):
+                problems.extend(check_entry(name, number, entry, root))
+    return sorted(problems)
+
+
+def good_time(value: object) -> bool:
+    return isinstance(value, str) and bool(CLOCK.fullmatch(value)) and value < "24:00"
+
+
+def check_clock(config: dict[Any, Any]) -> list[Problem]:
+    times = config.get("times")
+    if isinstance(times, list) and times and all(good_time(t) for t in times):
+        return []
+    return [Problem("configuration", "times", "times must be a list of HH:MM")]
+
+
+def read_stamp(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        return None
+
+
+def check_config(config: object) -> list[Problem]:
+    if not isinstance(config, dict):
+        return [Problem("configuration", "shape", "configuration must be a mapping")]
+    problems = []
+    for key in sorted(config, key=str):
+        if key not in CONFIG_KEYS:
+            problems.append(
+                Problem("configuration", "unknown_key", f"unknown key {clean(key)}")
+            )
+    if config.get("type") != "Daily":
+        problems.append(Problem("configuration", "type", "type must be Daily"))
+    zone = config.get("localTimeZoneId")
+    if not isinstance(zone, str) or not zone.strip():
+        problems.append(Problem("configuration", "zone", "time zone is missing"))
+    start = read_stamp(config.get("startDateTime"))
+    end = read_stamp(config.get("endDateTime"))
+    if start is None or end is None or end <= start:
+        problems.append(Problem("configuration", "window", "need start before end"))
+    return problems + check_clock(config)
+
+
+def check_schedule(data: object, root: Path) -> list[Problem]:
+    if not isinstance(data, dict):
+        return [Problem("schedule", "shape", "the file must hold a mapping")]
+    problems = []
+    for key in sorted(data, key=str):
+        if key not in SCHEDULE_KEYS:
+            problems.append(Problem("schedule", "unknown_key", clean(key)))
+    if item_folder(root, data.get("item"), "DataPipeline") is None:
+        problems.append(Problem("schedule", "item", "no pipeline with this name"))
+    if data.get("jobType") != "Pipeline":
+        problems.append(Problem("schedule", "job_type", "jobType must be Pipeline"))
+    if not isinstance(data.get("enabled"), bool):
+        problems.append(Problem("schedule", "enabled", "enabled must be true or false"))
+    return sorted(problems + check_config(data.get("configuration")))
+
+
+def target_folder(root: Path, entry: dict[str, Any]) -> Path:
+    folder = item_folder(root, entry["item_name"], entry["item_type"])
+    if folder is None:
+        raise DeployError("a parameter entry points to a missing item")
+    return folder
+
+
+def count_hits(folder: Path, find: str) -> int:
+    return sum(text.count(find) for _, text in item_texts(folder))
+
+
+def plan_lines(root: Path, data: dict[str, Any], environment: str) -> list[str]:
+    lines = [f"environment {environment}"]
+    for folder in item_folders(root):
+        name, kind = folder.stem, folder.suffix.removeprefix(".")
+        lines.append(f"publish {kind} {name}")
+    for entry in data.get("find_replace", []):
+        folder = target_folder(root, entry)
+        new = entry["replace_value"][environment]
+        hits = count_hits(folder, entry["find_value"])
+        lines.append(
+            f"replace in {folder.name}: {hits} hit(s) of {clean(entry['find_value'])}"
+            f" with {clean(new)}"
+        )
+    for entry in data.get("key_value_replace", []):
+        folder = target_folder(root, entry)
+        old = pipeline_value(folder, entry["find_key"])
+        new = entry["replace_value"][environment]
+        lines.append(
+            f"set in {folder.name}: {entry['find_key']} from {clean(old)}"
+            f" to {clean(new)}"
+        )
+    lines.append("unpublish orphans: needs a live workspace, not run")
+    lines.append("not run: nothing is sent to Fabric")
+    return lines
+
+
+def checked_plan(root: Path, data: object, environment: str) -> list[str]:
+    if environment not in ENVIRONMENTS:
+        raise DeployError(f"environment must be one of {', '.join(ENVIRONMENTS)}")
+    problems = check_parameters(data, root)
+    if problems or not isinstance(data, dict):
+        raise DeployError(f"{len(problems)} problem(s) in {PARAMETER_FILE}")
+    return plan_lines(root, data, environment)
+
+
+@dataclass(frozen=True)
+class Api:
+    workspace: Callable[..., Any]
+    publish: Callable[[Any], Any]
+    unpublish: Callable[[Any], Any]
+
+
+def real_api() -> Api:
+    import fabric_cicd
+
+    return Api(
+        fabric_cicd.FabricWorkspace,
+        fabric_cicd.publish_all_items,
+        fabric_cicd.unpublish_all_orphan_items,
+    )
+
+
+def deploy(
+    api: Api,
+    root: Path,
+    environment: str,
+    workspace_id: str,
+    credential: object,
+    remove_orphans: bool = False,
+) -> None:
+    data = load_file(root / PARAMETER_FILE, parse_yaml)
+    checked_plan(root, data, environment)
+    problems = check_workspace(root)
+    if problems:
+        raise DeployError(f"{len(problems)} problem(s) in the item folders")
+    if not GUID.fullmatch(workspace_id):
+        raise DeployError("workspace_id is not a GUID")
+    kinds = sorted({folder.suffix.removeprefix(".") for folder in item_folders(root)})
+    space = api.workspace(
+        repository_directory=str(root),
+        item_type_in_scope=kinds,
+        environment=environment,
+        workspace_id=workspace_id,
+        token_credential=credential,
+    )
+    api.publish(space)
+    if remove_orphans:
+        api.unpublish(space)
+
+
+def print_problems(problems: list[Problem], out: Any) -> None:
+    for problem in problems:
+        print(f"{problem.path} {problem.rule}: {problem.message}", file=out)
+
+
+def main(argv: list[str] | None = None, out: Any = None) -> int:
+    out = out or sys.stdout
+    args = argv if argv is not None else sys.argv[1:]
+    root = Path(args[0]) if args else Path("workspace")
+    names = [args[1]] if len(args) > 1 else list(ENVIRONMENTS)
+    try:
+        data = load_file(root / PARAMETER_FILE, parse_yaml)
+        problems = check_parameters(data, root) + check_workspace(root)
+        for path in sorted((root.parent / "deploy").glob("*.schedule.json")):
+            problems += check_schedule(load_file(path, parse_json), root)
+        if problems:
+            print_problems(sorted(problems), out)
+            return 1
+        for name in names:
+            print("\n".join(checked_plan(root, data, name)), file=out)
+    except DeployError as error:
+        print(f"deploy plan failed: {error}", file=out)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

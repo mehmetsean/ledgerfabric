@@ -58,7 +58,7 @@ mypy_path = ["benchmarks", "scripts"]
 files = ["src", "tests", "scripts"]
 
 [[tool.mypy.overrides]]
-module = ["delta", "delta.*", "synthbiz", "synthbiz.*", "yaml"]
+module = ["delta", "delta.*", "synthbiz", "synthbiz.*", "yaml", "fabric_cicd"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

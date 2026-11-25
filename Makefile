@@ -1,6 +1,6 @@
 VENV ?= .venv
 
-.PHONY: setup lint types dashes test all demo demo-fail
+.PHONY: setup lint types dashes test all demo demo-fail plan
 
 setup:
 	uv venv --clear --python 3.13 $(VENV)
@@ -25,3 +25,6 @@ demo:
 
 demo-fail:
 	. $(VENV)/bin/activate && python scripts/demo.py --stable --fail; test $$? -eq 1
+
+plan:
+	. $(VENV)/bin/activate && python -m ledgerfabric.deploy workspace
