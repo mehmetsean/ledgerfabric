@@ -1,0 +1,420 @@
+import csv
+import json
+import re
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from delta.tables import DeltaTable
+from hypothesis import HealthCheck, example, given, settings
+from hypothesis import strategies as st
+from pyspark.errors import StreamingQueryException
+from pyspark.sql import SparkSession
+from pyspark.sql.streaming.query import StreamingQuery
+
+from flow_tools import ROOT
+from ledgerfabric import stream
+from ledgerfabric.batches import BatchError
+from ledgerfabric.shim import run_notebook
+from ledgerfabric.stream import (
+    Event,
+    Plan,
+    StreamError,
+    load_events,
+    plan_arrivals,
+    run_stream,
+    write_event_files,
+)
+
+NOTEBOOK = ROOT / "workspace" / "nb_stream_events.Notebook"
+
+
+def stamp(second: int) -> str:
+    return f"2025-01-01T00:{second // 60:02d}:{second % 60:02d}Z"
+
+
+def event(line: str, second: int, debit: int = 0, credit: int = 0) -> Event:
+    return {
+        "line_id": line,
+        "je_id": "J1",
+        "line_no": 1,
+        "period": "2025-01",
+        "account_id": "1000",
+        "debit_cents": debit,
+        "credit_cents": credit,
+        "source_type": "manual",
+        "event_time": stamp(second),
+    }
+
+
+def stored(spark: SparkSession, table: Path) -> list[tuple[str, int, int]]:
+    frame = spark.read.format("delta").load(str(table))
+    rows = frame.select("line_id", "debit_cents", "credit_cents").collect()
+    return sorted((r[0], r[1], r[2]) for r in rows)
+
+
+def run(spark: SparkSession, base: Path, check: str = "check") -> int:
+    return run_stream(
+        spark, str(base / "events"), str(base / "table"), str(base / check), 10
+    )
+
+
+A = event("a", 100, debit=500)
+B = event("b", 95, credit=500)
+C = event("c", 120, debit=700)
+E = event("e", 130, credit=700)
+HAND = [
+    [A, B],
+    [A, C, event("d", 5, debit=1)],
+    [E, event("f", 90, debit=9), event("g", 91, debit=2)],
+]
+HAND_ROWS = [
+    ("a", 500, 0),
+    ("b", 0, 500),
+    ("c", 700, 0),
+    ("d", 1, 0),
+    ("e", 0, 700),
+    ("g", 2, 0),
+]
+
+
+def test_hand_files_give_hand_rows(spark: SparkSession, tmp_path: Path) -> None:
+    write_event_files(HAND, tmp_path / "events")
+    assert run(spark, tmp_path) == 6
+    assert stored(spark, tmp_path / "table") == HAND_ROWS
+
+
+def test_a_second_run_and_a_full_replay_change_nothing(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files(HAND, tmp_path / "events")
+    run(spark, tmp_path)
+    assert run(spark, tmp_path) == 6
+    assert run(spark, tmp_path, "check2") == 6
+    assert stored(spark, tmp_path / "table") == HAND_ROWS
+
+
+def test_a_batch_rerun_after_a_crash_adds_no_row_twice(
+    spark: SparkSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_event_files(HAND, tmp_path / "events")
+    real = stream.merge_events
+    calls: list[int] = []
+
+    def crash_after_second(*args: Any) -> None:
+        real(*args)
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("planted crash")
+
+    monkeypatch.setattr(stream, "merge_events", crash_after_second)
+    with pytest.raises(StreamingQueryException, match=re.escape("planted crash")):
+        run(spark, tmp_path)
+    assert [r[0] for r in stored(spark, tmp_path / "table")] == ["a", "b", "c", "d"]
+    monkeypatch.setattr(stream, "merge_events", real)
+    assert run(spark, tmp_path) == 6
+    assert stored(spark, tmp_path / "table") == HAND_ROWS
+
+
+def test_a_stored_row_is_never_changed_by_a_later_copy(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    run(spark, tmp_path)
+    write_event_files([[event("a", 101, debit=999), B]], tmp_path / "later")
+    table, later = str(tmp_path / "table"), str(tmp_path / "later")
+    assert run_stream(spark, later, table, str(tmp_path / "check2"), 10) == 2
+    assert stored(spark, tmp_path / "table") == [("a", 500, 0), ("b", 0, 500)]
+
+
+def test_merge_keeps_one_row_for_copies_inside_one_batch(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    frame = spark.createDataFrame(
+        [{**A, "event_time": datetime(2025, 1, 1)} for _ in range(3)]
+    )
+    stream.merge_events(spark, str(tmp_path / "table"), frame)
+    assert stored(spark, tmp_path / "table") == [("a", 500, 0)]
+
+
+@pytest.mark.parametrize("column", ["line_id", "event_time", "debit_cents"])
+def test_a_missing_field_stops_the_stream_before_the_write(
+    spark: SparkSession, tmp_path: Path, column: str
+) -> None:
+    broken = {k: v for k, v in event("z", 101).items() if k != column}
+    write_event_files([[A], [broken]], tmp_path / "events")
+    message = "an event has a missing field"
+    with pytest.raises(StreamingQueryException, match=re.escape(message)):
+        run(spark, tmp_path)
+    assert stored(spark, tmp_path / "table") == [("a", 500, 0)]
+
+
+def test_a_row_behind_the_watermark_in_the_next_file_is_still_kept(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A], [event("old", 5)]], tmp_path / "events")
+    assert run(spark, tmp_path) == 2
+
+
+def test_a_broken_json_line_stops_the_stream(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A], []], tmp_path / "events")
+    (tmp_path / "events" / "events_0001.json").write_text("{oops\n", encoding="utf-8")
+    with pytest.raises(
+        StreamingQueryException, match=re.escape("[MALFORMED_RECORD_IN_PARSING")
+    ):
+        run(spark, tmp_path)
+    assert stored(spark, tmp_path / "table") == [("a", 500, 0)]
+
+
+def test_an_empty_folder_gives_no_table(spark: SparkSession, tmp_path: Path) -> None:
+    write_event_files([], tmp_path / "events")
+    assert run(spark, tmp_path) == 0
+    assert not DeltaTable.isDeltaTable(spark, str(tmp_path / "table"))
+
+
+def test_a_stream_over_the_time_limit_is_stopped(
+    spark: SparkSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_event_files(HAND, tmp_path / "events")
+    limits: list[int] = []
+
+    def late(query: StreamingQuery, limit: int) -> bool:
+        limits.append(limit)
+        return False
+
+    monkeypatch.setattr(StreamingQuery, "awaitTermination", late)
+    with pytest.raises(StreamError, match=re.escape("stream did not finish in time")):
+        run(spark, tmp_path)
+    assert limits == [stream.TIMEOUT_SECONDS]
+    assert spark.streams.active == []
+
+
+@pytest.mark.parametrize("delay", [0, -1, True, 1.5, "10"])
+def test_the_delay_must_be_a_positive_whole_number(
+    spark: SparkSession, delay: Any
+) -> None:
+    message = "delay_seconds must be a whole number of at least 1"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        run_stream(spark, "e", "t", "c", delay)
+    with pytest.raises(StreamError, match=re.escape(message)):
+        plan_arrivals([A], 1, delay)
+
+
+@st.composite
+def disordered(draw: st.DrawFn) -> tuple[list[Event], list[list[Event]]]:
+    times = draw(st.lists(st.integers(0, 60), min_size=1, max_size=8))
+    events = [event(f"L{i}", t, debit=i + 1) for i, t in enumerate(times)]
+    arrivals = []
+    for item, second in zip(events, times, strict=True):
+        for _ in range(draw(st.integers(1, 3))):
+            arrivals.append(
+                (second + draw(st.integers(0, 9)), draw(st.integers()), item)
+            )
+    ordered = [item for _, _, item in sorted(arrivals, key=lambda a: a[:2])]
+    cuts = sorted(draw(st.lists(st.integers(0, len(ordered)), max_size=4)))
+    edges = [0, *cuts, len(ordered)]
+    return events, [ordered[a:b] for a, b in zip(edges, edges[1:], strict=False)]
+
+
+@settings(
+    max_examples=6,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@given(case=disordered())
+@example(
+    case=(
+        [event("L0", 30, debit=1), event("L1", 21, debit=2)],
+        [
+            [event("L0", 30, debit=1)],
+            [event("L0", 30, debit=1)],
+            [event("L1", 21, debit=2), event("L1", 21, debit=2)],
+        ],
+    )
+)
+def test_duplicates_and_disorder_inside_the_watermark_give_the_unique_events(
+    spark: SparkSession, case: tuple[list[Event], list[list[Event]]]
+) -> None:
+    events, files = case
+    with tempfile.TemporaryDirectory() as folder:
+        base = Path(folder)
+        write_event_files(files, base / "events")
+        assert run(spark, base) == len(events)
+        expected = sorted((e["line_id"], e["debit_cents"], 0) for e in events)
+        assert stored(spark, base / "table") == expected
+
+
+def seconds(item: Event) -> float:
+    return datetime.fromisoformat(item["event_time"]).timestamp()
+
+
+def check_late(plan: Plan, delay: int) -> list[str]:
+    seen = []
+    for index, group in enumerate(plan.files):
+        before = [seconds(e) for g in plan.files[: max(index - 1, 0)] for e in g]
+        for item in group:
+            behind = bool(before) and seconds(item) <= max(before) - delay
+            assert behind == (item["line_id"] in plan.late)
+            seen.append(item["line_id"])
+    return seen
+
+
+def test_moving_the_newest_event_of_a_file_is_not_allowed() -> None:
+    events = [event(f"L{i}", t) for i, t in enumerate([3, 57, 61, 155, 189])]
+    check_late(plan_arrivals(events, 22, 1, 8, 0, 7), 1)
+
+
+@settings(max_examples=150, deadline=None)
+@given(
+    times=st.lists(st.integers(0, 3599), max_size=40),
+    seed=st.integers(0, 1000),
+    delay=st.integers(1, 600),
+    files=st.integers(1, 8),
+    duplicates=st.integers(0, 10),
+    late=st.integers(0, 10),
+)
+def test_the_plan_is_late_exactly_where_it_says(
+    times: list[int], seed: int, delay: int, files: int, duplicates: int, late: int
+) -> None:
+    events = [event(f"L{i}", t) for i, t in enumerate(times)]
+    plan = plan_arrivals(events, seed, delay, files, duplicates, late)
+    seen = check_late(plan, delay)
+    assert sorted(seen) == sorted([e["line_id"] for e in events] + plan.duplicates)
+    assert len(plan.duplicates) == len(set(plan.duplicates))
+    assert len(plan.duplicates) == min(duplicates, len(events))
+    assert not set(plan.late) & set(plan.duplicates)
+    assert len(plan.late) <= late
+    assert len(plan.files) <= files
+
+
+def test_the_plan_depends_only_on_the_seed_and_input_order_does_not_matter() -> None:
+    events = [event(f"L{i}", i * 7) for i in range(50)]
+    first = plan_arrivals(events, 1, 20)
+    assert plan_arrivals(events[::-1], 1, 20) == first
+    assert plan_arrivals(events, 2, 20) != first
+
+
+@pytest.mark.parametrize("name", ["files", "duplicates", "late"])
+def test_plan_counts_are_range_checked(name: str) -> None:
+    bad = {name: 0 if name == "files" else -1}
+    with pytest.raises(StreamError, match=re.escape("plan counts are out of range")):
+        plan_arrivals([A], 1, **bad)
+
+
+def test_a_line_id_used_twice_is_refused() -> None:
+    with pytest.raises(StreamError, match=re.escape("a line_id is used twice")):
+        plan_arrivals([A, A], 1)
+
+
+def test_writing_into_an_existing_folder_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "events").mkdir()
+    message = "cannot create the event folder: File exists"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        write_event_files(HAND, tmp_path / "events")
+    assert list((tmp_path / "events").iterdir()) == []
+
+
+def csv_lines(source: Path) -> list[dict[str, str]]:
+    with (source / "journal_lines.csv").open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def test_events_carry_the_csv_values(source_dir: Path) -> None:
+    rows = {r["line_id"]: r for r in csv_lines(source_dir)}
+    events = load_events(source_dir / "journal_lines.csv", seed=42)
+    assert len(events) == len(rows) > 0
+    for item in events:
+        row = rows[item["line_id"]]
+        assert item["event_time"][:10] == row["posting_date"]
+        assert item["period"] == row["period"]
+        assert item["account_id"] == row["account_id"]
+        assert str(item["debit_cents"]) == row["debit_cents"]
+        assert str(item["credit_cents"]) == row["credit_cents"]
+        assert str(item["line_no"]) == row["line_no"]
+    assert events == load_events(source_dir / "journal_lines.csv", seed=42)
+    assert events != load_events(source_dir / "journal_lines.csv", seed=43)
+
+
+HEADER = (
+    "line_id,je_id,line_no,posting_date,period,account_id,debit_cents,"
+    "credit_cents,memo,source_type"
+)
+GOOD = "L1,J1,1,2025-01-05,2025-01,1000,5,0,m,manual"
+
+
+@pytest.mark.parametrize(
+    ("header", "row", "message"),
+    [
+        (HEADER.replace("period", "other"), GOOD, "journal lines lack column period"),
+        (HEADER, GOOD.replace(",5,", ",5.5,"), "L1: debit_cents is not a whole number"),
+        (HEADER, GOOD.replace(",0,", ",,"), "L1: credit_cents is not a whole number"),
+        (HEADER, GOOD.replace(",1,", ",1_0,"), "L1: line_no is not a whole number"),
+        (
+            HEADER,
+            GOOD.replace(",5,", f",{'9' * 19},"),
+            "L1: debit_cents is not a whole number",
+        ),
+    ],
+)
+def test_bad_journal_lines_are_refused(
+    tmp_path: Path, header: str, row: str, message: str
+) -> None:
+    path = tmp_path / "journal_lines.csv"
+    path.write_text(f"{header}\n{row}\n", encoding="utf-8")
+    with pytest.raises(StreamError, match=re.escape(message)):
+        load_events(path, 1)
+
+
+def test_the_notebook_keeps_all_lines_except_the_late_ones(
+    spark: SparkSession, source_dir: Path, tmp_path: Path
+) -> None:
+    events = load_events(source_dir / "journal_lines.csv", seed=42)
+    plan = plan_arrivals(events, 42)
+    assert (len(plan.duplicates), len(plan.late)) == (20, 5)
+    write_event_files(plan.files, tmp_path / "Files" / "events")
+    arrivals = [
+        json.loads(line)
+        for path in (tmp_path / "Files" / "events").glob("*.json")
+        for line in path.read_text(encoding="utf-8").splitlines()
+    ]
+    rows = csv_lines(source_dir)
+    assert len(arrivals) == len(rows) + 20
+    scope = run_notebook(NOTEBOOK, tmp_path, spark, {})
+    expected = sorted(
+        (r["line_id"], int(r["debit_cents"]), int(r["credit_cents"]))
+        for r in rows
+        if r["line_id"] not in plan.late
+    )
+    assert scope["count"] == len(rows) - 5
+    assert stored(spark, tmp_path / "Tables" / "stream_journal_lines") == expected
+
+
+def test_a_csv_with_a_mark_and_windows_line_ends_loads(tmp_path: Path) -> None:
+    path = tmp_path / "journal_lines.csv"
+    path.write_bytes(f"\ufeff{HEADER}\r\n{GOOD}\r\n".encode())
+    assert [e["line_id"] for e in load_events(path, 1)] == ["L1"]
+
+
+def test_a_csv_with_only_a_header_gives_an_empty_plan(tmp_path: Path) -> None:
+    path = tmp_path / "journal_lines.csv"
+    path.write_text(HEADER + "\n", encoding="utf-8")
+    assert plan_arrivals(load_events(path, 1), 1) == Plan([], [], [])
+
+
+@settings(
+    max_examples=150,
+    deadline=None,
+    suppress_health_check=[HealthCheck.function_scoped_fixture],
+)
+@given(body=st.one_of(st.text(), st.text('L19,-:\n"', max_size=60)))
+def test_any_csv_body_loads_or_gives_a_clean_error(tmp_path: Path, body: str) -> None:
+    path = tmp_path / "journal_lines.csv"
+    path.write_text(f"{HEADER}\n{body}", encoding="utf-8", errors="replace")
+    try:
+        load_events(path, 1)
+    except (BatchError, StreamError):
+        pass

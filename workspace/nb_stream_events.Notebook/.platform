@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "nb_stream_events",
+    "description": "Read event files as a stream and insert new journal lines"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "9d577f2d-66a3-418c-8643-25af09adebe6"
+  }
+}
