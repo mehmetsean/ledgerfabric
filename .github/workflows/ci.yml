@@ -27,7 +27,7 @@ jobs:
           distribution: temurin
           java-version: "21"
       - if: ${{ !github.event.repository.private }}
-        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv venv --clear --seed --python 3.13 .venv
       - run: echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - run: uv pip install --python .venv/bin/python -e ".[dev]"
