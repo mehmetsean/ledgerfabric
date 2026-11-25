@@ -1,6 +1,6 @@
 # ledgerfabric
 
-Status: early build. Built today: the project scaffold, the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, the item folder checker (`ledgerfabric.items`), the local shim (`ledgerfabric.shim`), a seeded monthly batch splitter with planted replayed and amended rows (`ledgerfabric.batches`), the silver MERGE with a schema check and the gold tables (`ledgerfabric.lakehouse`), a benchmark script with a full reload baseline, and four items in `workspace/`: a lakehouse and the notebooks `nb_bronze_load`, `nb_silver_merge` and `nb_gold_build`. Everything else is planned. The planned design is in [docs/spec.md](docs/spec.md).
+Status: early build. Built today: the project scaffold, the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, the item folder checker (`ledgerfabric.items`), the local shim (`ledgerfabric.shim`), a seeded monthly batch splitter with planted replayed and amended rows (`ledgerfabric.batches`), the silver MERGE with a schema check and the gold tables (`ledgerfabric.lakehouse`), a benchmark script with a full reload baseline, the pipeline validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`, and five items in `workspace/`: a lakehouse, the notebooks `nb_bronze_load`, `nb_silver_merge` and `nb_gold_build`, and the pipeline `pl_ledger_daily`. Everything else is planned. The planned design is in [docs/spec.md](docs/spec.md).
 
 ledgerfabric is planned to be one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git, with every part that can be checked on a laptop checked there, and every part that cannot written, linted and marked "not run".
 
@@ -13,10 +13,26 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 - The notebooks have not run on Fabric. The silver and gold notebooks import the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
 - The merge against full reload equality check runs in the tests (3 months) and by hand with `python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ.
 
+## Ran locally and not run
+
+- Item folder checker on workspace/: ran locally
+- Pipeline JSON validator: ran locally
+- Pipeline interpreter with the failure path: ran locally
+- Bronze, silver and gold notebooks in local Spark: ran locally
+- Pipeline on Microsoft Fabric: not run
+- Notebooks on Microsoft Fabric: not run
+- Quality checks and the Warehouse load procedure: planned
+
+The same table is on the demo pages. The pipeline definition is described in [docs/pipeline.md](docs/pipeline.md).
+
 ## Check what exists today
 
 1. Install: `make setup`
 2. Run the checks: `make all`
+3. Run the whole flow and write the page `docs/demo/index.html`: `make demo`
+4. Run the planted failure and write `docs/demo/failure.html`: `make demo-fail` (it passes when the run exits with 1)
+
+The demo pages load nothing from outside. A browser check at desktop and phone size is run by hand with a Playwright script; it is not a make target.
 
 JDK 21 must be on the PATH, and the first Spark run downloads the Delta jars from Maven Central. CI runs ruff, mypy, the dash check and the tests on pull requests and on pushes to main.
 
@@ -30,6 +46,7 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The notebook cell markers are written from memory of the Fabric style, see [docs/adr/0002-notebook-source-format.md](docs/adr/0002-notebook-source-format.md).
 - The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](docs/adr/0013-local-stack-pin.md).
 - Silver `_batch_seq` can differ between load orders when a replayed row is identical (an equal hash is a no-op), so order checks compare the table columns without it. See [docs/shim.md](docs/shim.md) for the path mapping limits.
+- The pipeline `parameters` block and the `TridentNotebook` and `Fail` activity shapes are written from the Microsoft Learn definition pages and the Data Factory style; they are not confirmed by an export or by a Fabric run, see [docs/pipeline.md](docs/pipeline.md).
 - The bronze file hash and period scoped gold from the spec are not built.
 - Ties: the row hash breaks ties only inside one batch (the higher hash is kept). Across batches a higher sequence number with different content always wins, whatever the hash. Two loads with the same sequence number and different content keep the row loaded first. The baseline breaks ties inside a batch the same way.
 - Values are checked only by their types. An amount such as `12.5` or `12.5x` makes the cast fail and the batch is not written, so no null amount reaches silver or the trial balance. Dates are checked in the batch splitter, not in later layers.
