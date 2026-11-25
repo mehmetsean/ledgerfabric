@@ -1,10 +1,15 @@
-import json
 from pathlib import Path
 from typing import Any
 
 from pyspark.sql import SparkSession
 
-from ledgerfabric.pipeline import PipelineError, Runner
+from ledgerfabric.pipeline import (
+    PipelineError,
+    Runner,
+    clean,
+    parse_json,
+    read_file,
+)
 from ledgerfabric.shim import run_notebook
 
 LAYERS = {
@@ -15,10 +20,22 @@ LAYERS = {
 
 
 def notebook_folders(workspace: Path) -> dict[str, Path]:
-    found = {}
+    found: dict[str, Path] = {}
     for folder in sorted(workspace.glob("*.Notebook")):
-        data = json.loads((folder / ".platform").read_text(encoding="utf-8"))
-        found[data["config"]["logicalId"]] = folder
+        label = f"{clean(folder.name)}/.platform"
+        if folder.is_symlink() or not folder.is_dir():
+            raise PipelineError(f"{clean(folder.name)} is not a folder")
+        data = parse_json(read_file(folder / ".platform", label), label)
+        config = data.get("config") if isinstance(data, dict) else None
+        logical = config.get("logicalId") if isinstance(config, dict) else None
+        if not isinstance(logical, str) or not logical:
+            raise PipelineError(f"{label} has no config.logicalId")
+        if logical in found:
+            raise PipelineError(
+                f"logicalId {clean(logical)} is used by {clean(found[logical].name)}"
+                f" and {clean(folder.name)}"
+            )
+        found[logical] = folder
     return found
 
 
@@ -40,7 +57,9 @@ def make_runner(workspace: Path, root: Path, spark: SparkSession) -> Runner:
     def run(notebook_id: str, params: dict[str, Any]) -> int:
         folder = folders.get(notebook_id)
         if folder is None:
-            raise PipelineError(f"no notebook with id {notebook_id} in the workspace")
+            raise PipelineError(
+                f"no notebook with id {clean(notebook_id)} in the workspace"
+            )
         try:
             run_notebook(folder, root, spark, params)
         except Exception as error:
