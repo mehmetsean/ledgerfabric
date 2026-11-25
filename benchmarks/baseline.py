@@ -1,0 +1,20 @@
+from pyspark.sql import SparkSession, Window
+from pyspark.sql import functions as F
+
+from ledgerfabric.lakehouse import TableSpec, build_gold
+
+
+def full_reload(
+    spark: SparkSession, tables: str, specs: dict[str, TableSpec], upto: int
+) -> None:
+    for name, spec in specs.items():
+        bronze = spark.read.format("delta").load(f"{tables}/bronze_{name}")
+        frame = bronze.filter(F.col("_batch_seq") <= upto)
+        for column, dtype in spec.columns.items():
+            if dtype != "string":
+                frame = frame.withColumn(column, F.col(column).cast(dtype))
+        order = Window.partitionBy(spec.key).orderBy(F.col("_batch_seq").desc())
+        frame = frame.withColumn("_rank", F.row_number().over(order))
+        frame = frame.filter("_rank = 1").select(*spec.columns)
+        frame.write.format("delta").mode("overwrite").save(f"{tables}/silver_{name}")
+    build_gold(spark, tables)
