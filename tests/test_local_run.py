@@ -108,7 +108,8 @@ def test_planted_failure_takes_the_failure_branch(spark: SparkSession, tmp_path:
     branch = next(r for r in run.records if r.activity == "fail_bronze")
     assert branch.error_code == "LF_BRONZE"
     assert branch.message == ("Step nb_bronze_load failed for batch batch_999_2099-12")
-    assert run.records[0].message != ""
+    assert "<lake>/Files/batches/batch_999_2099-12" in run.records[0].message
+    assert str(tmp_path) not in run.records[0].message
     assert run.exit_code == 1
 
 

@@ -41,7 +41,11 @@ def make_runner(workspace: Path, root: Path, spark: SparkSession) -> Runner:
         folder = folders.get(notebook_id)
         if folder is None:
             raise PipelineError(f"no notebook with id {notebook_id} in the workspace")
-        run_notebook(folder, root, spark, params)
+        try:
+            run_notebook(folder, root, spark, params)
+        except Exception as error:
+            text = str(error).replace(str(root), "<lake>")
+            raise PipelineError(text) from error
         prefix = LAYERS.get(folder.name.removesuffix(".Notebook"))
         if prefix is None:
             return 0
