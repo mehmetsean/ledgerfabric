@@ -108,16 +108,19 @@ def test_repo_pipeline_is_valid_and_ordered() -> None:
         "nb_silver_merge",
         "nb_gold_build",
         "wh_load_ledger",
+        "nb_quality",
         "fail_bronze",
         "fail_silver",
         "fail_gold",
         "fail_warehouse",
+        "fail_quality",
     ]
     assert list(data["properties"]["parameters"]) == ["batch_id", "environment"]
     order = topological_order(acts(data))
     assert order.index("nb_bronze_load") < order.index("nb_silver_merge")
     assert order.index("nb_silver_merge") < order.index("nb_gold_build")
     assert order.index("nb_gold_build") < order.index("wh_load_ledger")
+    assert order.index("wh_load_ledger") < order.index("nb_quality")
 
 
 def test_missing_file(tmp_path: Path) -> None:
