@@ -8,6 +8,8 @@ from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
+from ledgerfabric.items import no_duplicates
+
 ROW_HASH = "_row_hash"
 BATCH_SEQ = "_batch_seq"
 SEPARATOR = "\x1f"
@@ -45,12 +47,15 @@ class MergeCounts:
 
 def load_spec(path: Path) -> dict[str, TableSpec]:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        text = path.read_text(encoding="utf-8-sig")
+        raw = json.loads(text, object_pairs_hook=no_duplicates)
     except OSError as error:
         raise SpecError(f"cannot read spec: {error.strerror}") from error
     except UnicodeDecodeError as error:
         raise SpecError(f"spec is not valid UTF-8: {error}") from error
-    except json.JSONDecodeError as error:
+    except RecursionError as error:
+        raise SpecError("spec is not valid JSON: nested too deep") from error
+    except ValueError as error:
         raise SpecError(f"spec is not valid JSON: {error}") from error
     if not isinstance(raw, dict) or not raw:
         raise SpecError("spec must be an object with at least one table")

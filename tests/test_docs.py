@@ -1,3 +1,4 @@
+import inspect
 import re
 from importlib.metadata import requires
 from pathlib import Path
@@ -5,9 +6,24 @@ from pathlib import Path
 from list_licenses import NAMES, license_of
 
 from ledgerfabric.env import PINS
+from ledgerfabric.kql import FORMS, MAX_ENTRIES, MAX_FINDINGS, POLICY_FLAGS, RULES
+from ledgerfabric.kql import MAX_CHARS as MAX_KQL_CHARS
 from ledgerfabric.local import TWIN_NOTE
+from ledgerfabric.stream import (
+    DELAY_SECONDS,
+    MAX_DELAY_SECONDS,
+    MAX_FILE_AGE,
+    TIMEOUT_SECONDS,
+    plan_arrivals,
+)
 from ledgerfabric.tsql import MAX_CHARS, RULE_NAMES
-from ledgerfabric.twin import MAX_SQL_BYTES, TWIN_NAMES
+from ledgerfabric.twin import (
+    KQL_TWIN_NAMES,
+    MAX_EVENT_BYTES,
+    MAX_EVENT_FILES,
+    MAX_SQL_BYTES,
+    TWIN_NAMES,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 LINK = re.compile(r"\]\(([^)#]+)(?:#[^)]*)?\)")
@@ -82,9 +98,15 @@ def test_notebooks_call_no_notebookutils():
 
 
 def test_new_runtime_dependencies_need_no_other_package() -> None:
-    for name in ("sqlglot", "duckdb"):
+    for name in ("sqlglot", "duckdb", "py4j"):
         needed = [line for line in requires(name) or [] if "extra ==" not in line]
         assert needed == [], name
+
+
+def test_pyspark_needs_the_pinned_py4j() -> None:
+    needed = [line for line in requires("pyspark") or [] if line.startswith("py4j")]
+    assert needed == ["py4j<0.10.9.10,>=0.10.9.7"]
+    assert PINS["py4j"] == "0.10.9.9"
 
 
 DOCS = [
@@ -146,3 +168,43 @@ def test_other_docs_state_the_same_counts_and_note() -> None:
     pipeline = read("docs/pipeline.md")
     assert f"the message `{TWIN_NOTE}`" in pipeline
     assert f"the {tables} twin SELECT statements" in pipeline
+
+
+def test_realtime_page_states_the_rules_forms_and_numbers_of_the_code() -> None:
+    page = read("docs/realtime.md")
+    assert table_first_cells(page, "Checker rules") == RULES
+    assert len(table_first_cells(page, "Structure check")) == len(FORMS) == 6
+    assert "the six command forms" in page
+    defaults = inspect.signature(plan_arrivals).parameters
+    assert f"at most {defaults['files'].default} files" in page
+    assert f"up to {defaults['duplicates'].default} events arrive twice" in page
+    assert f"up to {defaults['late'].default} other events" in page
+    assert f"default {DELAY_SECONDS} seconds" in page
+    assert f"after {TIMEOUT_SECONDS} seconds" in page
+    assert f"`maxFileAge` to `{MAX_FILE_AGE}`" in page
+    assert (
+        f"a file over {MAX_KQL_CHARS} bytes, or script text over "
+        f"{MAX_KQL_CHARS} characters"
+    ) in page
+    assert f"over {MAX_ENTRIES} entries is refused" in page
+    assert f"after the first {MAX_FINDINGS} are replaced" in page
+    assert f"from 1 to {MAX_DELAY_SECONDS})" in page
+    assert f"at most {MAX_EVENT_FILES} entries and {MAX_EVENT_BYTES} bytes" in page
+    for flag in POLICY_FLAGS:
+        assert f"`{flag}`" in page
+    adr = read("docs/adr/0009-kql-structure-check.md")
+    assert f"The cap is {MAX_KQL_CHARS} characters" in adr
+    assert len(KQL_TWIN_NAMES) == 3
+    assert "three DuckDB queries" in page
+    notebook = read("workspace/nb_stream_events.Notebook/notebook-content.py")
+    assert f"delay_seconds = {DELAY_SECONDS}\n" in notebook
+    assert "Ten items in `workspace/`" in read("README.md")
+    assert len(list((ROOT / "workspace").glob("*/.platform"))) == 10
+
+
+def test_public_docs_hold_no_runner_or_owner_notes() -> None:
+    banned = ["WAITING_FOR", "self-hosted", "tuzunko-local", "Buyer:", "Money path"]
+    for name in [*DOCS, "DATA.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md"]:
+        text = read(name)
+        for word in banned:
+            assert word not in text, (name, word)

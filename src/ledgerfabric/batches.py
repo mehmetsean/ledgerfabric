@@ -43,7 +43,7 @@ class Batch:
 def read_csv(path: Path, table: str) -> tuple[list[str], list[Row]]:
     rows: list[Row] = []
     try:
-        with path.open(encoding="utf-8", newline="") as handle:
+        with path.open(encoding="utf-8-sig", newline="") as handle:
             reader = csv.DictReader(handle)
             columns = list(reader.fieldnames or [])
             for needed in [KEYS[table], TABLE_DATES[table], *REQUIRED.get(table, [])]:

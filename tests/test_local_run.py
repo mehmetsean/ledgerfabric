@@ -147,6 +147,7 @@ def test_notebook_folders_are_found_by_logical_id() -> None:
         "nb_bronze_load.Notebook",
         "nb_gold_build.Notebook",
         "nb_silver_merge.Notebook",
+        "nb_stream_events.Notebook",
     ]
     text = (WORKSPACE / "nb_gold_build.Notebook" / ".platform").read_text()
     logical_id = json.loads(text)["config"]["logicalId"]

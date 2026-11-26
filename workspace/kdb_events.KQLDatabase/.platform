@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "KQLDatabase",
+    "displayName": "kdb_events",
+    "description": "Journal line events and the latest line per id"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "52070ad6-f7e7-4d37-95b0-efd9caab8f4f"
+  }
+}

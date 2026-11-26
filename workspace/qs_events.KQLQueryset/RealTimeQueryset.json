@@ -1,0 +1,34 @@
+{
+  "queryset": {
+    "version": "1.0.0",
+    "dataSources": [
+      {
+        "id": "07c09e0e-b274-4799-a746-558732df48ee",
+        "clusterUri": "",
+        "type": "Fabric",
+        "databaseItemId": "52070ad6-f7e7-4d37-95b0-efd9caab8f4f",
+        "databaseItemName": "kdb_events"
+      }
+    ],
+    "tabs": [
+      {
+        "id": "4b9ae5fc-461c-4791-adc4-d724c98ec49a",
+        "title": "events_received",
+        "content": "ledger_events\n| summarize events = count()",
+        "dataSourceId": "07c09e0e-b274-4799-a746-558732df48ee"
+      },
+      {
+        "id": "f4d0f604-55f1-4d72-a058-2c0eb45f163a",
+        "title": "lines_by_period",
+        "content": "ledger_lines_latest\n| summarize lines = count(), debit_cents = sum(debit_cents), credit_cents = sum(credit_cents) by period\n| order by period asc",
+        "dataSourceId": "07c09e0e-b274-4799-a746-558732df48ee"
+      },
+      {
+        "id": "0c27482f-4f94-4e45-88a5-40739324b3c0",
+        "title": "lines_by_account",
+        "content": "ledger_lines_latest\n| summarize lines = count(), debit_cents = sum(debit_cents), credit_cents = sum(credit_cents) by account_id\n| order by account_id asc",
+        "dataSourceId": "07c09e0e-b274-4799-a746-558732df48ee"
+      }
+    ]
+  }
+}
