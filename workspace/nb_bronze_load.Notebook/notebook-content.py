@@ -39,7 +39,8 @@ specs = load_spec(Path(schema_path))
 frames = {}
 for name in names:
     source = f"Files/batches/{batch_id}/{name}.csv"
-    frames[name] = read_batch_file(spark, source, list(specs[name].columns))
+    spec = specs[name]
+    frames[name] = read_batch_file(spark, source, list(spec.columns), spec.key)
 for name, frame in frames.items():
     frame = frame.withColumn("_batch_id", F.lit(batch_id))
     frame = frame.withColumn("_batch_seq", F.lit(sequence))

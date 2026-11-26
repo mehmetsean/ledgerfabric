@@ -22,6 +22,8 @@ NULL_MARK = "\x00"
 OTHER_VALUES = (
     "Spark reads other values than the file holds, check quotes and line ends"
 )
+EDGE_SPACE = "(?U)^\\s|\\s\\z"
+DATE_FORM = "^[0-9]{4}-[0-9]{2}-[0-9]{2}\\z"
 
 Values = tuple[str | None, ...]
 
@@ -35,6 +37,10 @@ class SchemaDriftError(Exception):
 
 
 class BatchFileError(Exception):
+    pass
+
+
+class BadValueError(Exception):
     pass
 
 
@@ -140,7 +146,17 @@ def check_header(header: list[str], columns: list[str]) -> None:
         )
 
 
-def parse_csv(raw: bytes, columns: list[str]) -> tuple[list[str], list[Values]]:
+def bad_key(value: str) -> bool:
+    return not value or value.strip() != value
+
+
+def key_message(key: str) -> str:
+    return f"the key {key} is empty or has white space at an end"
+
+
+def parse_csv(
+    raw: bytes, columns: list[str], key: str
+) -> tuple[list[str], list[Values]]:
     try:
         text = raw.decode("utf-8-sig")
         reader = csv.reader(io.StringIO(text, newline=""), strict=True)
@@ -155,6 +171,8 @@ def parse_csv(raw: bytes, columns: list[str]) -> tuple[list[str], list[Values]]:
                     f"line {reader.line_num} has {len(row)} fields, "
                     f"the header has {len(header)}"
                 )
+            if bad_key(row[header.index(key)]):
+                raise BatchFileError(f"line {reader.line_num}: {key_message(key)}")
             rows.append(tuple(value or None for value in row))
     except UnicodeDecodeError as error:
         raise BatchFileError(f"is not valid UTF-8: {error}") from error
@@ -163,13 +181,15 @@ def parse_csv(raw: bytes, columns: list[str]) -> tuple[list[str], list[Values]]:
     return header, rows
 
 
-def read_batch_file(spark: SparkSession, source: str, columns: list[str]) -> DataFrame:
+def read_batch_file(
+    spark: SparkSession, source: str, columns: list[str], key: str
+) -> DataFrame:
     label = clean("/".join(source.split("/")[-2:]))
     found = spark.read.format("binaryFile").load(source).select("content").collect()
     if len(found) != 1:
         raise BatchFileError(f"{label}: is not one file with content")
     try:
-        header, rows = parse_csv(bytes(found[0][0]), columns)
+        header, rows = parse_csv(bytes(found[0][0]), columns, key)
     except BatchFileError as error:
         raise BatchFileError(f"{label}: {error}") from error
     frame = csv_frame(spark, source)
@@ -177,6 +197,21 @@ def read_batch_file(spark: SparkSession, source: str, columns: list[str]) -> Dat
     if not same or Counter(map(tuple, frame.collect())) != Counter(rows):
         raise BatchFileError(f"{label}: {OTHER_VALUES}")
     return frame
+
+
+def refuse_bad_values(frame: DataFrame, spec: TableSpec, name: str) -> None:
+    key = F.col(spec.key).cast("string")
+    bad = key.isNull() | (key == "") | key.rlike(EDGE_SPACE)
+    checks = {key_message(spec.key): bad}
+    for column, dtype in spec.columns.items():
+        if dtype == "date":
+            text = F.col(column).cast("string")
+            bad = text.isNotNull() & ~text.rlike(DATE_FORM)
+            checks[f"the date {column} is not in the form YYYY-MM-DD"] = bad
+    found = frame.agg(*[F.count(F.when(c, 1)) for c in checks.values()]).collect()
+    for message, count in zip(checks, found[0], strict=True):
+        if count:
+            raise BadValueError(f"{name}: {count} rows: {message}")
 
 
 def cast_strings(frame: DataFrame, spec: TableSpec) -> DataFrame:
@@ -215,6 +250,7 @@ def merge_silver(
     drift = check_schema(typed, spec.columns)
     if drift:
         raise SchemaDriftError(f"{name}: {drift}")
+    refuse_bad_values(batch, spec, name)
     frame = add_hash(typed.select(*spec.columns), spec)
     frame = one_per_key(frame, spec.key).withColumn(BATCH_SEQ, F.lit(sequence))
     incoming = frame.count()

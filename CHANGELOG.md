@@ -14,3 +14,4 @@
 - The write steps and the quality step refuse a session that skips missing or corrupt files.
 - The bronze load checks all batch files before the first write and reads doubled quotes and line feeds inside values; the batch splitter refuses broken quotes and a repeated column name.
 - The silver merge, the gold build and the full reload baseline refuse a session without ANSI mode.
+- The bronze load, the silver merge and the full reload baseline refuse a null or blank key; the silver merge and the baseline refuse a date not in the form YYYY-MM-DD.
