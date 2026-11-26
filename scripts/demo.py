@@ -13,6 +13,7 @@ from synthbiz.io import write_dataset
 
 from ledgerfabric.batches import split_batches, write_batch_files
 from ledgerfabric.local import make_procedure_runner, make_runner
+from ledgerfabric.monitor import MonitorError, check_new_file, write_runs
 from ledgerfabric.pipeline import PipelineRun, clean, run_local
 from ledgerfabric.report import TABLE_ROWS, TableView, render_page
 from ledgerfabric.shim import get_spark
@@ -109,11 +110,14 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--months", type=count_arg(1, 24), default=3)
     parser.add_argument("--seed", type=count_arg(0, 1_000_000), default=42)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--records", type=Path, help="new run records file")
     args = parser.parse_args(argv)
     name = "failure.html" if args.fail else "index.html"
     out = args.out or ROOT / "docs" / "demo" / name
     try:
         check_target(out)
+        if args.records:
+            check_new_file(args.records)
         with tempfile.TemporaryDirectory() as folder:
             runs, tables = run_all(args.months, args.seed, args.fail, Path(folder))
         data = json.loads(PIPELINE.read_text(encoding="utf-8-sig"))
@@ -125,7 +129,9 @@ def main(argv: list[str]) -> int:
             gold = f"Gold tables (after {runs[0][0]} only)"
         page = render_page(title, data, runs, tables, not args.stable, gold)
         write_page(out, page)
-    except ValueError as error:
+        if args.records:
+            write_runs(args.records, runs)
+    except (ValueError, MonitorError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     for batch_id, run in runs:
