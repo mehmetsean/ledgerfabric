@@ -19,7 +19,7 @@ The notebook `nb_quality` reads the table spec, runs every check on the lakehous
 | `gold_ap_open_items_match_silver` | the same for the open vendor invoices |
 | `gold_ar_open_items_match_silver` | the same for the open customer invoices |
 
-A changed gold row counts twice, once on each side. A check passes only with the number 0. A check that cannot run (a missing table, a lost data file) does not pass, and the other checks still run. A gold table whose column names or types differ fails with `columns or types differ`. The step refuses to start when the session sets `spark.sql.files.ignoreMissingFiles` or `spark.sql.files.ignoreCorruptFiles` to `true`, and when the table spec does not hold exactly the five tables.
+A changed gold row counts twice, once on each side. A check passes only with the number 0. A check that raises an error (for example on a missing table, or when it reads a lost data file) does not pass, and the other checks still run. Delta may answer a check from the statistics in its log without reading a file, so that check can pass although the file is gone. One lost data file in any silver or gold table still makes at least one check fail (`tests/test_quality.py::test_one_lost_data_file_fails_the_run`). A gold table whose column names or types differ fails with `columns or types differ`. The step refuses to start when the session sets `spark.sql.files.ignoreMissingFiles` or `spark.sql.files.ignoreCorruptFiles` to `true`, and when the table spec does not hold exactly the five tables.
 
 Checks: `tests/test_quality.py` holds one broken table or more for each check.
 
@@ -39,13 +39,15 @@ The notebook `nb_maintenance` (not a pipeline step) runs `ledgerfabric.maintenan
 
 - `retain_hours` is a whole number from 168 to 87600, default 168. Fewer than 168 is refused, also when the session turns the Delta safety check off.
 - `VACUUM` deletes files in a table folder that the table does not use and that are older than the retention, including files Delta did not write (`tests/test_maintenance.py::test_optimize_compacts_and_vacuum_removes_only_old_unused_files`). The Delta docs say directories that begin with `_` are ignored; that is not tested here.
-- Before anything is changed, the step refuses: a missing or empty tables folder, a linked tables folder, an entry that is not a folder with a `_delta_log`, a link anywhere inside a table folder, and a table that sets `delta.deletedFileRetentionDuration`. Names that start with a dot directly under the tables folder are skipped.
+- Before anything is changed, the step refuses: a missing or empty tables folder, a linked tables folder, an entry that is not a folder with a `_delta_log`, a link anywhere inside a table folder, a table folder that holds another `_delta_log` further down (a nested table, `tests/test_maintenance.py::test_a_table_inside_a_table_is_refused_before_anything_runs`), and a table that sets `delta.deletedFileRetentionDuration`. Names that start with a dot directly under the tables folder are skipped.
 - With the local Delta 4.1.0 and default settings the hours given to `vacuum` did not decide what was deleted, so the step turns `spark.databricks.delta.vacuum.retentionWindowIgnore.enabled` off for its call. See [adr/0016-vacuum-retention.md](adr/0016-vacuum-retention.md).
 - A failure in one table stops the run. Tables handled before it stay changed (`tests/test_maintenance.py::test_tables_handled_before_a_failure_stay_changed`).
 
 ### Maintenance limits
 
 - Not run on Fabric. The Fabric runtime uses another Delta version (see the spec), and its retention behavior is not checked.
+- The step lists the tables folder with Python file calls, so it needs a path on the local file system. How the relative path `Tables` resolves for these calls in a Fabric notebook is not tried.
+- The step looks at one table at a time. It does not check whether another table refers to files of this one, as a shallow clone does. Not tested.
 - V-Order is a Fabric feature. The local run does not apply or test it. `Z-ORDER` is not used.
 - The Delta docs say that time travel to versions older than the retention is lost after `VACUUM`, and that the retention must be longer than the longest running write and the longest stream lag. Neither is tested here, and no lock stops a writer during the step.
 - Maintenance in schema folders (`Tables/<schema>/<table>`) is not supported: such a folder is refused.
@@ -90,7 +92,7 @@ Read this before running it:
 
 ## Monitoring
 
-The demo script can keep what each pipeline step did. `scripts/demo.py --records <new file>` writes the records of all runs as JSON: batch id, activity, status, seconds, rows, message and error code. It refuses a path that exists. `scripts/monitor.py <file>` prints the number of runs and failed runs, one line per activity (succeeded, failed, skipped, longest seconds, last row count) and one line per failed step. It exits with 0 when no step failed, 1 when a step failed and 2 when the file cannot be used. The file may hold at most 1000000 bytes. The commands are in the README.
+The demo script can keep what each pipeline step did. `scripts/demo.py --records <new file>` writes the records of all runs as JSON: batch id, activity, status, seconds, rows, message and error code. It refuses a path that exists. `scripts/monitor.py <file>` prints the number of runs and failed runs, one line per activity (succeeded, failed, skipped, longest seconds, last row count) and one line per failed step. The last row count is the latest one recorded, so a later step without a count does not clear it (`tests/test_monitor.py::test_last_rows_stay_when_a_later_run_records_none`). A failed step line longer than 400 characters is cut and ends in `...`. It exits with 0 when no step failed, 1 when a step failed and 2 when the file cannot be used. The file may hold at most 1000000 bytes. The commands are in the README.
 
 Checks: `tests/test_monitor.py`.
 

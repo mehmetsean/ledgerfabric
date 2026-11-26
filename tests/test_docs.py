@@ -10,6 +10,7 @@ from ledgerfabric.kql import FORMS, MAX_ENTRIES, MAX_FINDINGS, POLICY_FLAGS, RUL
 from ledgerfabric.kql import MAX_CHARS as MAX_KQL_CHARS
 from ledgerfabric.local import TWIN_NOTE
 from ledgerfabric.maintenance import IGNORE_OPTION, MAX_RETAIN_HOURS, MIN_RETAIN_HOURS
+from ledgerfabric.monitor import MAX_LINE
 from ledgerfabric.pipeline import MAX_BYTES
 from ledgerfabric.quality import CHECK_NAMES, NEEDED_NAMES, SKIP_OPTIONS
 from ledgerfabric.report import DISCLAIMER
@@ -240,18 +241,23 @@ def test_operations_page_lists_the_checks_and_limits_of_the_code() -> None:
     assert f"1 to {MAX_RULES} rules per role" in page
     assert f"1 to {MAX_MEMBERS} Microsoft Entra members" in page
     assert page.count(f"at most {MAX_BYTES} bytes") == 2
+    assert f"longer than {MAX_LINE} characters" in page
     for kind in [*PRINCIPAL_TYPES, *WORKSPACE_ROLES]:
         assert f"`{kind}`" in page
     adr = read("docs/adr/0016-vacuum-retention.md")
     assert f"at least {MIN_RETAIN_HOURS} hours" in adr
     assert DISCLAIMER in page
-    for path in re.findall(r"`(security/[^`]+)`", page):
+    named = re.findall(r"`(security/[^`]+)`", page)
+    assert named
+    for path in named:
         assert (ROOT / path).exists(), path
 
 
 def test_the_readme_record_commands_name_real_options() -> None:
     readme = read("README.md")
-    assert "scripts/demo.py --stable --records out/runs.json" in readme
+    command = "scripts/demo.py --stable --out out/page.html --records out/runs.json"
+    assert command in readme
     assert "scripts/monitor.py out/runs.json" in readme
     assert '"--records"' in read("scripts/demo.py")
     assert "/out/\n" in read(".gitignore")
+    assert "\n.env\n.env.*\n" in read(".gitignore")
