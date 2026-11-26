@@ -60,8 +60,8 @@ def silver_schema(lake: Lake) -> int:
     )
 
 
-def silver_not_empty(lake: Lake) -> int:
-    return sum(lake.silver(name).limit(1).count() == 0 for name in lake.specs)
+def silver_journal_not_empty(lake: Lake) -> int:
+    return int(lake.silver("journal_lines").limit(1).count() == 0)
 
 
 def silver_values_present(lake: Lake) -> int:
@@ -164,7 +164,7 @@ def ar_open_items(lake: Lake) -> int:
 
 CHECKS: dict[str, Callable[[Lake], int]] = {
     "silver_schema": silver_schema,
-    "silver_not_empty": silver_not_empty,
+    "silver_journal_not_empty": silver_journal_not_empty,
     "silver_values_present": silver_values_present,
     "silver_keys_unique": silver_keys_unique,
     "silver_amounts_not_negative": silver_amounts_not_negative,

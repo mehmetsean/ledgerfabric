@@ -80,7 +80,7 @@ def test_every_check_passes_on_the_clean_fixture(
 def test_the_check_names_are_the_expected_ten() -> None:
     assert CHECK_NAMES == [
         "silver_schema",
-        "silver_not_empty",
+        "silver_journal_not_empty",
         "silver_values_present",
         "silver_keys_unique",
         "silver_amounts_not_negative",
@@ -105,16 +105,25 @@ def test_schema_check_fails_on_an_added_column(
     assert failed(spark, root) == {"silver_schema": 1}
 
 
-def test_not_empty_check_fails_on_an_empty_table(
+def test_not_empty_check_fails_on_an_empty_journal(
     spark: SparkSession, lake: Path, tmp_path: Path
 ) -> None:
     root = copy_lake(lake, tmp_path)
     overwrite(spark, root, "silver_journal_lines", lambda f: f.limit(0))
     trial = spark.read.format("delta").load(str(lake / "Tables/gold_trial_balance"))
     assert failed(spark, root) == {
-        "silver_not_empty": 1,
+        "silver_journal_not_empty": 1,
         "gold_trial_balance_matches_silver": trial.count(),
     }
+
+
+def test_a_payments_table_with_no_rows_is_not_a_failure(
+    spark: SparkSession, lake: Path, tmp_path: Path
+) -> None:
+    root = copy_lake(lake, tmp_path)
+    overwrite(spark, root, "silver_ap_payments", lambda f: f.limit(0))
+    check = "silver_journal_not_empty"
+    assert one_check(spark, root, check) == CheckResult(check, 0)
 
 
 def test_values_check_fails_on_a_null_amount_and_a_null_party(

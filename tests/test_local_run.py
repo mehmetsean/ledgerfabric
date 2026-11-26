@@ -90,10 +90,12 @@ def test_every_batch_runs_clean(good_run: GoodRun) -> None:
             "nb_silver_merge": "Succeeded",
             "nb_gold_build": "Succeeded",
             "wh_load_ledger": "Succeeded",
+            "nb_quality": "Succeeded",
             "fail_bronze": "Skipped",
             "fail_silver": "Skipped",
             "fail_gold": "Skipped",
             "fail_warehouse": "Skipped",
+            "fail_quality": "Skipped",
         }
 
 
@@ -247,10 +249,12 @@ def test_planted_failure_takes_the_failure_branch(
         "nb_silver_merge": "Skipped",
         "nb_gold_build": "Skipped",
         "wh_load_ledger": "Skipped",
+        "nb_quality": "Skipped",
         "fail_bronze": "Failed",
         "fail_silver": "Skipped",
         "fail_gold": "Skipped",
         "fail_warehouse": "Skipped",
+        "fail_quality": "Skipped",
     }
     branch = next(r for r in run.records if r.activity == "fail_bronze")
     assert branch.error_code == "LF_BRONZE"
