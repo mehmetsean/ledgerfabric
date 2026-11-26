@@ -45,7 +45,7 @@ class MergeCounts:
 
 def load_spec(path: Path) -> dict[str, TableSpec]:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError as error:
         raise SpecError(f"cannot read spec: {error.strerror}") from error
     except UnicodeDecodeError as error:

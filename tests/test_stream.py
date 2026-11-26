@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import re
 import tempfile
 from datetime import datetime
@@ -16,7 +17,6 @@ from pyspark.sql.streaming.query import StreamingQuery
 
 from flow_tools import ROOT
 from ledgerfabric import stream
-from ledgerfabric.batches import BatchError
 from ledgerfabric.shim import run_notebook
 from ledgerfabric.stream import (
     Event,
@@ -139,7 +139,7 @@ def test_merge_keeps_one_row_for_copies_inside_one_batch(
     assert stored(spark, tmp_path / "table") == [("a", 500, 0)]
 
 
-@pytest.mark.parametrize("column", ["line_id", "event_time", "debit_cents"])
+@pytest.mark.parametrize("column", stream.COLUMNS)
 def test_a_missing_field_stops_the_stream_before_the_write(
     spark: SparkSession, tmp_path: Path, column: str
 ) -> None:
@@ -149,6 +149,43 @@ def test_a_missing_field_stops_the_stream_before_the_write(
     with pytest.raises(StreamingQueryException, match=re.escape(message)):
         run(spark, tmp_path)
     assert stored(spark, tmp_path / "table") == [("a", 500, 0)]
+
+
+def without(item: Event, column: str) -> Event:
+    return {k: v for k, v in item.items() if k != column}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [without(event("old", 5), "debit_cents"), without(A, "debit_cents")],
+    ids=["late", "copy"],
+)
+def test_a_bad_event_that_would_be_dropped_still_stops_the_stream(
+    spark: SparkSession, tmp_path: Path, bad: Event
+) -> None:
+    write_event_files([[A], [B], [bad]], tmp_path / "events")
+    message = "an event has a missing field"
+    with pytest.raises(StreamingQueryException, match=re.escape(message)):
+        run(spark, tmp_path)
+    assert [r[0] for r in stored(spark, tmp_path / "table")] == ["a", "b"]
+
+
+def test_copies_are_removed_within_the_watermark_only(
+    spark: SparkSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_event_files(HAND, tmp_path / "events")
+    real = StreamingQuery.awaitTermination
+    operators: set[str] = set()
+
+    def keep(query: StreamingQuery, limit: int) -> bool | None:
+        done = real(query, limit)
+        for progress in query.recentProgress:
+            operators.update(o["operatorName"] for o in progress["stateOperators"])
+        return done
+
+    monkeypatch.setattr(StreamingQuery, "awaitTermination", keep)
+    run(spark, tmp_path)
+    assert operators == {"dedupeWithinWatermark"}
 
 
 def test_a_row_behind_the_watermark_in_the_next_file_is_still_kept(
@@ -193,15 +230,19 @@ def test_a_stream_over_the_time_limit_is_stopped(
     assert spark.streams.active == []
 
 
-@pytest.mark.parametrize("delay", [0, -1, True, 1.5, "10"])
+@pytest.mark.parametrize("delay", [0, -1, True, 1.5, "10", 31_536_001, 10**30])
 def test_the_delay_must_be_a_positive_whole_number(
     spark: SparkSession, delay: Any
 ) -> None:
-    message = "delay_seconds must be a whole number of at least 1"
+    message = "delay_seconds must be a whole number from 1 to 31536000"
     with pytest.raises(StreamError, match=re.escape(message)):
         run_stream(spark, "e", "t", "c", delay)
     with pytest.raises(StreamError, match=re.escape(message)):
         plan_arrivals([A], 1, delay)
+
+
+def test_the_largest_delay_is_accepted() -> None:
+    assert plan_arrivals([A], 1, 31_536_000).files
 
 
 @st.composite
@@ -263,6 +304,48 @@ def check_late(plan: Plan, delay: int) -> list[str]:
     return seen
 
 
+def check_disorder(plan: Plan, delay: int) -> list[float]:
+    behind, top = [], float("-inf")
+    for item in (e for group in plan.files for e in group):
+        if item["line_id"] not in plan.late:
+            behind.append(top - seconds(item))
+            assert behind[-1] <= delay // 2
+            top = max(top, seconds(item))
+    return behind
+
+
+def test_arrivals_are_out_of_order_by_up_to_half_the_delay() -> None:
+    events = [event(f"L{i}", i) for i in range(600)]
+    behind = check_disorder(plan_arrivals(events, 1, 100, 6, 0, 5), 100)
+    assert 35 < max(behind) <= 50
+
+
+def test_event_files_get_rising_file_times(tmp_path: Path) -> None:
+    write_event_files([[A], [B], [C]], tmp_path / "events")
+    paths = sorted((tmp_path / "events").iterdir())
+    assert [p.stat().st_mtime for p in paths] == [
+        1_700_000_000,
+        1_700_000_001,
+        1_700_000_002,
+    ]
+
+
+class Compared(dict[str, Any]):
+    count = 0
+
+    def __eq__(self, other: object) -> bool:
+        Compared.count += 1
+        return dict.__eq__(self, other)
+
+
+def test_moving_late_events_does_not_search_the_files() -> None:
+    events: list[Event] = [Compared(event(f"L{i}", i)) for i in range(600)]
+    Compared.count = 0
+    plan = plan_arrivals(events, 1, 10, 6, 0, 100)
+    assert len(plan.late) == 100
+    assert Compared.count == 0
+
+
 def test_moving_the_newest_event_of_a_file_is_not_allowed() -> None:
     events = [event(f"L{i}", t) for i, t in enumerate([3, 57, 61, 155, 189])]
     check_late(plan_arrivals(events, 22, 1, 8, 0, 7), 1)
@@ -283,6 +366,7 @@ def test_the_plan_is_late_exactly_where_it_says(
     events = [event(f"L{i}", t) for i, t in enumerate(times)]
     plan = plan_arrivals(events, seed, delay, files, duplicates, late)
     seen = check_late(plan, delay)
+    check_disorder(plan, delay)
     assert sorted(seen) == sorted([e["line_id"] for e in events] + plan.duplicates)
     assert len(plan.duplicates) == len(set(plan.duplicates))
     assert len(plan.duplicates) == min(duplicates, len(events))
@@ -369,6 +453,35 @@ def test_bad_journal_lines_are_refused(
         load_events(path, 1)
 
 
+def test_a_loader_error_is_a_stream_error(tmp_path: Path) -> None:
+    message = "cannot read journal_lines.csv: No such file or directory"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        load_events(tmp_path / "journal_lines.csv", 1)
+
+
+def test_the_line_number_must_fit_an_int(tmp_path: Path) -> None:
+    path = tmp_path / "journal_lines.csv"
+    row = GOOD.replace(",1,", ",2147483647,")
+    path.write_text(f"{HEADER}\n{row}\n", encoding="utf-8")
+    assert load_events(path, 1)[0]["line_no"] == 2147483647
+    path.write_text(f"{HEADER}\n{row.replace('647,', '648,')}\n", encoding="utf-8")
+    with pytest.raises(StreamError, match=re.escape("L1: line_no is too large")):
+        load_events(path, 1)
+
+
+@pytest.mark.parametrize("call", ["write_text", "utime"])
+def test_a_failed_event_write_is_a_stream_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, call: str
+) -> None:
+    def full(*args: object, **kwargs: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path if call == "write_text" else os, call, full)
+    message = "cannot write events_0000.json: No space left on device"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        write_event_files(HAND, tmp_path / "events")
+
+
 def test_the_notebook_keeps_all_lines_except_the_late_ones(
     spark: SparkSession, source_dir: Path, tmp_path: Path
 ) -> None:
@@ -416,5 +529,5 @@ def test_any_csv_body_loads_or_gives_a_clean_error(tmp_path: Path, body: str) ->
     path.write_text(f"{HEADER}\n{body}", encoding="utf-8", errors="replace")
     try:
         load_events(path, 1)
-    except (BatchError, StreamError):
+    except StreamError:
         pass

@@ -116,7 +116,7 @@ def main(argv: list[str]) -> int:
         check_target(out)
         with tempfile.TemporaryDirectory() as folder:
             runs, tables = run_all(args.months, args.seed, args.fail, Path(folder))
-        data = json.loads(PIPELINE.read_text(encoding="utf-8"))
+        data = json.loads(PIPELINE.read_text(encoding="utf-8-sig"))
         title = "ledgerfabric: local pipeline run"
         if args.fail:
             title = "ledgerfabric: local pipeline run with a planted failure"

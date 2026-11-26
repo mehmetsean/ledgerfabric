@@ -10,8 +10,9 @@ from typing import Any
 
 from delta.tables import DeltaTable
 from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import functions as F
 
-from ledgerfabric.batches import read_csv
+from ledgerfabric.batches import BatchError, read_csv
 from ledgerfabric.pipeline import clean
 
 SCHEMA = (
@@ -22,6 +23,9 @@ COLUMNS = [part.split()[0] for part in SCHEMA.split(", ")]
 WHOLE = ("line_no", "debit_cents", "credit_cents")
 NUMBER = re.compile(r"[0-9]{1,18}")
 DELAY_SECONDS = 86_400
+MAX_DELAY_SECONDS = 31_536_000
+MAX_LINE_NO = 2**31 - 1
+MISSING = "an event has a missing field"
 TIMEOUT_SECONDS = 600
 FIRST_MTIME = 1_700_000_000
 
@@ -40,12 +44,17 @@ class Plan:
 
 
 def check_delay(delay: object) -> None:
-    if type(delay) is not int or delay < 1:
-        raise StreamError("delay_seconds must be a whole number of at least 1")
+    if type(delay) is not int or not 1 <= delay <= MAX_DELAY_SECONDS:
+        raise StreamError(
+            f"delay_seconds must be a whole number from 1 to {MAX_DELAY_SECONDS}"
+        )
 
 
 def load_events(path: Path, seed: int) -> list[Event]:
-    columns, rows = read_csv(path, "journal_lines")
+    try:
+        columns, rows = read_csv(path, "journal_lines")
+    except BatchError as error:
+        raise StreamError(clean(error, 200)) from error
     for name in COLUMNS[:-1]:
         if name not in columns:
             raise StreamError(f"journal lines lack column {name}")
@@ -59,6 +68,8 @@ def load_events(path: Path, seed: int) -> list[Event]:
                     f"{clean(row['line_id'])}: {name} is not a whole number"
                 )
             event[name] = int(row[name])
+        if event["line_no"] > MAX_LINE_NO:
+            raise StreamError(f"{clean(row['line_id'])}: line_no is too large")
         day = datetime.fromisoformat(row["posting_date"])
         moment = day + timedelta(seconds=rng.randrange(86_400))
         event["event_time"] = f"{moment.isoformat()}Z"
@@ -110,18 +121,30 @@ def plan_arrivals(
     ]
     marks = late_marks(groups, delay_seconds)
     newest = [max(map(seconds, group)) for group in groups]
-    moved: list[str] = []
+    moved: set[str] = set()
+    incoming: list[list[Event]] = [[] for _ in groups]
     for source, event in rng.sample(single, len(single)):
         if len(moved) == late:
             break
         moment = seconds(event)
         targets = [k for k in range(source + 1, len(groups)) if moment < marks[k]]
         if targets and moment < newest[source]:
-            groups[source].remove(event)
-            target = groups[rng.choice(targets)]
-            target.insert(rng.randrange(len(target) + 1), event)
-            moved.append(event["line_id"])
-    return Plan(groups, sorted(twice), sorted(moved))
+            incoming[rng.choice(targets)].append(event)
+            moved.add(event["line_id"])
+    mixed = [mix(rng, g, new, moved) for g, new in zip(groups, incoming, strict=True)]
+    return Plan(mixed, sorted(twice), sorted(moved))
+
+
+def mix(
+    rng: random.Random, group: list[Event], new: list[Event], moved: set[str]
+) -> list[Event]:
+    placed: list[tuple[float, Event]] = [
+        (index, event)
+        for index, event in enumerate(group)
+        if event["line_id"] not in moved
+    ]
+    placed += [(rng.random() * len(group), event) for event in new]
+    return [event for _, event in sorted(placed, key=lambda pair: pair[0])]
 
 
 def write_event_files(files: Sequence[list[Event]], folder: Path) -> None:
@@ -134,16 +157,16 @@ def write_event_files(files: Sequence[list[Event]], folder: Path) -> None:
     for index, group in enumerate(files):
         path = folder / f"events_{index:04d}.json"
         text = "".join(json.dumps(event) + "\n" for event in group)
-        path.write_text(text, encoding="utf-8")
-        os.utime(path, (FIRST_MTIME + index, FIRST_MTIME + index))
+        try:
+            path.write_text(text, encoding="utf-8")
+            os.utime(path, (FIRST_MTIME + index, FIRST_MTIME + index))
+        except OSError as error:
+            raise StreamError(f"cannot write {path.name}: {error.strerror}") from error
 
 
 def merge_events(spark: SparkSession, table: str, batch: DataFrame) -> None:
     batch.persist()
     try:
-        missing = " OR ".join(f"{name} IS NULL" for name in COLUMNS)
-        if not batch.filter(missing).isEmpty():
-            raise StreamError("an event has a missing field")
         rows = batch.dropDuplicates(["line_id"])
         if not DeltaTable.isDeltaTable(spark, table):
             rows.write.format("delta").save(table)
@@ -159,6 +182,12 @@ def merge_events(spark: SparkSession, table: str, batch: DataFrame) -> None:
         batch.unpersist()
 
 
+def require_fields(frame: DataFrame) -> DataFrame:
+    missing = F.expr(" OR ".join(f"{name} IS NULL" for name in COLUMNS))
+    checked = F.when(missing, F.raise_error(F.lit(MISSING)))
+    return frame.withColumn("line_id", checked.otherwise(F.col("line_id")))
+
+
 def run_stream(
     spark: SparkSession,
     events: str,
@@ -167,11 +196,14 @@ def run_stream(
     delay_seconds: int = DELAY_SECONDS,
 ) -> int:
     check_delay(delay_seconds)
-    source = (
+    raw = (
         spark.readStream.schema(SCHEMA)
         .option("maxFilesPerTrigger", 1)
         .option("mode", "FAILFAST")
         .json(events)
+    )
+    source = (
+        require_fields(raw)
         .withWatermark("event_time", f"{delay_seconds} seconds")
         .dropDuplicatesWithinWatermark(["line_id"])
     )

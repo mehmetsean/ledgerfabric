@@ -1,10 +1,15 @@
+import json
+import os
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
 import duckdb
 from pyspark.sql import SparkSession
 
+from ledgerfabric.items import no_duplicates
 from ledgerfabric.pipeline import PipelineError, clean, read_file
+from ledgerfabric.stream import COLUMNS, MAX_LINE_NO, MISSING, WHOLE
 from ledgerfabric.tsql import TsqlError, to_duckdb
 
 GOLD = ["gold_trial_balance", "gold_ar_open_items", "gold_ap_open_items"]
@@ -20,9 +25,11 @@ TWIN_NAMES = [
 DUCK_TYPES = {"string": "VARCHAR", "bigint": "BIGINT", "date": "DATE", "int": "INTEGER"}
 MAX_SQL_BYTES = 100_000
 KQL_TWIN_NAMES = ["events_received", "lines_by_period", "lines_by_account"]
-EVENT_COLUMNS = (
-    "{line_id: 'VARCHAR', period: 'VARCHAR', account_id: 'VARCHAR', "
-    "debit_cents: 'BIGINT', credit_cents: 'BIGINT'}"
+MAX_EVENT_FILES = 1000
+MAX_EVENT_BYTES = 100_000_000
+EVENT_TABLE = (
+    "line_id VARCHAR, period VARCHAR, account_id VARCHAR, "
+    "debit_cents BIGINT, credit_cents BIGINT"
 )
 
 Rows = list[tuple[Any, ...]]
@@ -31,7 +38,7 @@ Rows = list[tuple[Any, ...]]
 def read_sql(path: Path) -> str:
     label = clean(path.name)
     try:
-        return read_file(path, label, MAX_SQL_BYTES).decode("utf-8")
+        return read_file(path, label, MAX_SQL_BYTES).decode("utf-8-sig")
     except UnicodeDecodeError as error:
         raise TsqlError(f"{label} is not valid UTF-8") from error
     except PipelineError as error:
@@ -88,14 +95,64 @@ def twin_from_lake(spark: SparkSession, root: Path, twin_dir: Path) -> dict[str,
         con.close()
 
 
+def event_row(line: str, label: str) -> tuple[Any, ...]:
+    try:
+        event = json.loads(line, object_pairs_hook=no_duplicates)
+    except (ValueError, RecursionError) as error:
+        raise TsqlError(f"{label} has a line that is not valid JSON") from error
+    if not isinstance(event, dict) or any(event.get(c) is None for c in COLUMNS):
+        raise TsqlError(f"{label}: {MISSING}")
+    for column in COLUMNS:
+        value = event[column]
+        limit = MAX_LINE_NO if column == "line_no" else 2**63 - 1
+        if column in WHOLE:
+            good = type(value) is int and -limit - 1 <= value <= limit
+        else:
+            good = isinstance(value, str)
+        if not good:
+            raise TsqlError(f"{label}: {column} has the wrong type")
+    names = ("line_id", "period", "account_id", "debit_cents", "credit_cents")
+    return tuple(event[name] for name in names)
+
+
+def event_rows(folder: Path) -> list[tuple[Any, ...]]:
+    if folder.is_symlink():
+        raise TsqlError("the event folder is a link")
+    try:
+        with os.scandir(folder) as found:
+            names = [e.name for e in islice(found, MAX_EVENT_FILES + 1)]
+    except OSError as error:
+        raise TsqlError("cannot list the event folder") from error
+    if len(names) > MAX_EVENT_FILES:
+        raise TsqlError(f"the event folder has over {MAX_EVENT_FILES} entries")
+    names = sorted(n for n in names if not n.startswith((".", "_")))
+    if not names:
+        raise TsqlError("the event folder has no event files")
+    rows = []
+    left = MAX_EVENT_BYTES
+    for name in names:
+        label = clean(name)
+        if not name.endswith(".json"):
+            raise TsqlError(f"unexpected event file {label}")
+        try:
+            raw = read_file(folder / name, label, left)
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as error:
+            raise TsqlError(f"{label} is not valid UTF-8") from error
+        except PipelineError as error:
+            raise TsqlError(str(error)) from error
+        left -= len(raw)
+        rows += [event_row(line, label) for line in text.split("\n") if line.strip()]
+    return rows
+
+
 def run_kql_twin(events: Path, twin_dir: Path) -> dict[str, Rows]:
+    rows = event_rows(events)
     con = duckdb.connect(":memory:")
     try:
-        con.execute(
-            "CREATE TABLE ledger_events AS SELECT * FROM read_json(?, "
-            f"format='newline_delimited', columns={EVENT_COLUMNS})",
-            [str(events / "*.json")],
-        )
+        con.execute(f"CREATE TABLE ledger_events ({EVENT_TABLE})")
+        if rows:
+            con.executemany("INSERT INTO ledger_events VALUES (?, ?, ?, ?, ?)", rows)
         con.execute(
             "CREATE VIEW ledger_lines_latest AS "
             "SELECT DISTINCT ON (line_id) * FROM ledger_events"

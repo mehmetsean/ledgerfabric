@@ -1,6 +1,6 @@
 # ledgerfabric
 
-ledgerfabric is planned to be one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git, with every part that can be checked on a laptop checked there, and every part that cannot written, linted and marked "not run". Nothing has run on Microsoft Fabric. Check what exists with `make setup` and `make all`.
+ledgerfabric is planned to be one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git, with every part that can be checked on a laptop checked there, and every part that cannot be checked there written, linted and marked "not run". Nothing has run on Microsoft Fabric. Check what exists with `make setup` and `make all`.
 
 Status: early build. Built today:
 
@@ -79,7 +79,7 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The order test loads all 6 orders of 3 batches, not larger sets.
 - The equality check compares the final state only, not the state after each batch.
 - The stream drops late events without keeping a copy, and which ones are dropped depends on how events are grouped into files. See [docs/realtime.md](docs/realtime.md) and [docs/adr/0010-streaming-in-spark.md](docs/adr/0010-streaming-in-spark.md).
-- The KQL check is not a parser: query operators, query column names and column types of the update policy function are not checked. The queryset file name and data source shape differ between Microsoft Learn pages, see [docs/realtime.md](docs/realtime.md) and [docs/adr/0009-kql-structure-check.md](docs/adr/0009-kql-structure-check.md).
+- The KQL check is not a parser: query operators, query column names and column types of the update policy function are not checked, and some valid forms are refused. The queryset file name and data source shape differ between Microsoft Learn pages, see [docs/realtime.md](docs/realtime.md) and [docs/adr/0009-kql-structure-check.md](docs/adr/0009-kql-structure-check.md).
 - All data is synthetic. See [DATA.md](DATA.md).
 
 Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.

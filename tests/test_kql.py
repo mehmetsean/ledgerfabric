@@ -12,8 +12,10 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from flow_tools import ROOT
+from ledgerfabric import twin
 from ledgerfabric.kql import MAX_CHARS, RULES, check_realtime, check_script, scan
 from ledgerfabric.stream import (
+    COLUMNS,
     SCHEMA,
     Event,
     load_events,
@@ -436,23 +438,117 @@ def test_the_twin_numbers_equal_sums_from_the_csv(
 def hand_event(line: str, period: str, account: str, debit: int, credit: int) -> Event:
     return {
         "line_id": line,
+        "je_id": "J1",
+        "line_no": 1,
         "period": period,
         "account_id": account,
         "debit_cents": debit,
         "credit_cents": credit,
+        "source_type": "manual",
+        "event_time": "2025-01-01T00:00:00Z",
     }
 
 
+FIRST_EVENT = hand_event("a", "2025-01", "1000", 5, 0)
+OTHER_EVENT = hand_event("b", "2025-02", "2000", 0, 5)
+
+
 def test_the_twin_counts_copies_once_after_the_first_query(tmp_path: Path) -> None:
-    first = hand_event("a", "2025-01", "1000", 5, 0)
-    other = hand_event("b", "2025-02", "2000", 0, 5)
-    write_event_files([[first, other], [first]], tmp_path / "events")
+    files = [[FIRST_EVENT, OTHER_EVENT], [FIRST_EVENT]]
+    write_event_files(files, tmp_path / "events")
+    (tmp_path / "events" / ".hidden").write_text("x", encoding="utf-8")
+    (tmp_path / "events" / "_SUCCESS").write_text("x", encoding="utf-8")
     numbers = run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
     assert numbers == {
         "events_received": [(3,)],
         "lines_by_period": [("2025-01", 1, 5, 0), ("2025-02", 1, 0, 5)],
         "lines_by_account": [("1000", 1, 5, 0), ("2000", 1, 0, 5)],
     }
+
+
+def test_the_twin_reads_only_the_named_folder(tmp_path: Path) -> None:
+    write_event_files([[FIRST_EVENT]], tmp_path / "run[1]")
+    write_event_files([[FIRST_EVENT, OTHER_EVENT]], tmp_path / "run1")
+    numbers = run_kql_twin(tmp_path / "run[1]", ROOT / "kql_twin")
+    assert numbers["events_received"] == [(1,)]
+
+
+def test_the_twin_takes_a_byte_order_mark_and_an_empty_file(tmp_path: Path) -> None:
+    write_event_files([[]], tmp_path / "events")
+    numbers = run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
+    assert numbers["events_received"] == [(0,)]
+    line = "\ufeff" + json.dumps(FIRST_EVENT) + "\r\n\r\n"
+    (tmp_path / "events" / "more.json").write_bytes(line.encode())
+    numbers = run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
+    assert numbers["events_received"] == [(1,)]
+
+
+def twin_refuses(folder: Path, message: str) -> None:
+    with pytest.raises(TsqlError, match=re.escape(message)):
+        run_kql_twin(folder, ROOT / "kql_twin")
+
+
+@pytest.mark.parametrize("column", COLUMNS)
+def test_the_twin_refuses_a_missing_field(tmp_path: Path, column: str) -> None:
+    broken = {k: v for k, v in FIRST_EVENT.items() if k != column}
+    write_event_files([[broken]], tmp_path / "events")
+    twin_refuses(tmp_path / "events", "events_0000.json: an event has a missing field")
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("line_id", 1),
+        ("event_time", 1),
+        ("line_no", "1"),
+        ("line_no", 2**31),
+        ("debit_cents", True),
+        ("debit_cents", 1.5),
+        ("credit_cents", 2**63),
+    ],
+)
+def test_the_twin_refuses_a_wrong_type(
+    tmp_path: Path, column: str, value: object
+) -> None:
+    write_event_files([[{**FIRST_EVENT, column: value}]], tmp_path / "events")
+    twin_refuses(tmp_path / "events", f"{column} has the wrong type")
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        ("a.json", b"{", "a.json has a line that is not valid JSON"),
+        ("a.json", b"[1]", "a.json: an event has a missing field"),
+        ("a.json", b"\xff", "a.json is not valid UTF-8"),
+        ("a.JSON", b"", "unexpected event file a.JSON"),
+        ("notes.txt", b"", "unexpected event file notes.txt"),
+    ],
+)
+def test_the_twin_refuses_other_files(
+    tmp_path: Path, name: str, content: bytes, message: str
+) -> None:
+    (tmp_path / name).write_bytes(content)
+    twin_refuses(tmp_path, message)
+
+
+def test_the_twin_refuses_links_and_folders(tmp_path: Path) -> None:
+    write_event_files([[FIRST_EVENT]], tmp_path / "events")
+    (tmp_path / "link").symlink_to(tmp_path / "events")
+    twin_refuses(tmp_path / "link", "the event folder is a link")
+    (tmp_path / "events" / "b.json").symlink_to(tmp_path / "events")
+    twin_refuses(tmp_path / "events", "b.json is not a regular file")
+    twin_refuses(tmp_path / "none", "cannot list the event folder")
+
+
+def test_the_twin_caps_entries_and_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_event_files([[FIRST_EVENT], [FIRST_EVENT]], tmp_path / "events")
+    size = (tmp_path / "events" / "events_0000.json").stat().st_size
+    monkeypatch.setattr(twin, "MAX_EVENT_BYTES", 2 * size - 1)
+    twin_refuses(tmp_path / "events", "events_0001.json is larger than")
+    monkeypatch.setattr(twin, "MAX_EVENT_FILES", 1)
+    twin_refuses(tmp_path / "events", "the event folder has over 1 entries")
 
 
 def test_the_twin_has_one_file_per_queryset_tab() -> None:
@@ -464,6 +560,4 @@ def test_the_twin_has_one_file_per_queryset_tab() -> None:
 
 
 def test_a_twin_without_event_files_is_a_clean_error(tmp_path: Path) -> None:
-    message = "kql twin failed: IO Error: No files found that match the pattern"
-    with pytest.raises(TsqlError, match=re.escape(message)):
-        run_kql_twin(tmp_path, ROOT / "kql_twin")
+    twin_refuses(tmp_path, "the event folder has no event files")
