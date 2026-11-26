@@ -35,6 +35,8 @@ def delta_tables(tables: Path) -> list[Path]:
         raise MaintenanceError(
             f"cannot list the tables folder: {clean(error.strerror)}"
         ) from error
+    except ValueError as error:
+        raise MaintenanceError("cannot list the tables folder: invalid path") from error
     found = [child for child in children if not child.name.startswith(".")]
     if not found:
         raise MaintenanceError("the tables folder holds no table")
@@ -42,8 +44,7 @@ def delta_tables(tables: Path) -> list[Path]:
         log = os.path.join(folder, "_delta_log")
         if os.path.islink(folder) or not os.path.isdir(log):
             raise MaintenanceError(f"{clean(folder.name)} is not a Delta table folder")
-        if holds_link(folder):
-            raise MaintenanceError(f"{clean(folder.name)} holds a link")
+        check_inside(folder)
     return found
 
 
@@ -51,11 +52,13 @@ def stop(error: OSError) -> None:
     raise MaintenanceError(f"cannot read a table folder: {clean(error.strerror)}")
 
 
-def holds_link(folder: Path) -> bool:
-    for parent, folders, files in os.walk(folder, onerror=stop):
+def check_inside(folder: Path) -> None:
+    top = str(folder)
+    for parent, folders, files in os.walk(top, onerror=stop):
         if any(os.path.islink(os.path.join(parent, n)) for n in folders + files):
-            return True
-    return False
+            raise MaintenanceError(f"{clean(folder.name)} holds a link")
+        if parent != top and "_delta_log" in folders:
+            raise MaintenanceError(f"{clean(folder.name)} holds another Delta table")
 
 
 def data_files(folder: Path) -> int:

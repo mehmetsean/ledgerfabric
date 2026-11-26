@@ -27,8 +27,13 @@ NOTEBOOK = ROOT / "workspace" / "nb_maintenance.Notebook"
 EIGHT_DAYS = 8 * 24 * 3600
 
 
+RANGE = (
+    f"retain_hours must be a whole number from {MIN_RETAIN_HOURS} to {MAX_RETAIN_HOURS}"
+)
+
+
 def refuse(message: str) -> Any:
-    return pytest.raises(MaintenanceError, match=re.escape(message))
+    return pytest.raises(MaintenanceError, match=f"^{re.escape(message)}$")
 
 
 def small_files(spark: SparkSession, root: Path, name: str) -> Path:
@@ -59,10 +64,12 @@ def test_optimize_compacts_and_vacuum_removes_only_old_unused_files(
 ) -> None:
     path = small_files(spark, tmp_path, "t")
     old = orphan(path, "old.parquet", EIGHT_DAYS)
+    note = orphan(path, "note.txt", EIGHT_DAYS)
     young = orphan(path, "young.parquet", 3600)
     done = maintain(spark, str(tmp_path / "Tables"))
     assert done == [Maintained("t", 4, 1, 7, 6)]
     assert not old.exists()
+    assert not note.exists()
     assert young.exists()
     assert values(spark, path) == list(range(12))
     assert values(spark, path, 0) == [0, 1, 2]
@@ -88,11 +95,7 @@ def test_tables_are_taken_in_name_order_and_dot_names_are_left_alone(
 def test_retention_outside_the_range_is_refused(
     spark: SparkSession, tmp_path: Path, hours: int
 ) -> None:
-    message = (
-        f"retain_hours must be a whole number from {MIN_RETAIN_HOURS} "
-        f"to {MAX_RETAIN_HOURS}"
-    )
-    with refuse(message):
+    with refuse(RANGE):
         maintain(spark, str(tmp_path), hours)
 
 
@@ -100,7 +103,7 @@ def test_retention_outside_the_range_is_refused(
 def test_retention_must_be_an_int(
     spark: SparkSession, tmp_path: Path, hours: Any
 ) -> None:
-    with refuse("retain_hours must be a whole number from 168"):
+    with refuse(RANGE):
         maintain(spark, str(tmp_path), hours)
 
 
@@ -165,7 +168,7 @@ def test_the_retention_floor_holds_when_delta_would_allow_less(
     path = small_files(spark, tmp_path, "t")
     spark.conf.set(option, "false")
     try:
-        with refuse("retain_hours must be a whole number from 168"):
+        with refuse(RANGE):
             maintain(spark, str(tmp_path / "Tables"), 0)
     finally:
         spark.conf.unset(option)
@@ -251,6 +254,24 @@ def test_a_closed_folder_is_a_clean_error(
         target.chmod(0o755)
 
 
+def test_a_table_inside_a_table_is_refused_before_anything_runs(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    first = small_files(spark, tmp_path, "a")
+    small_files(spark, tmp_path, "b")
+    inner = small_files(spark, tmp_path / "Tables" / "b", "inner")
+    old = orphan(inner, "old.parquet", EIGHT_DAYS)
+    with refuse("b holds another Delta table"):
+        maintain(spark, str(tmp_path / "Tables"))
+    assert old.exists()
+    assert len(list(first.glob("*.parquet"))) == 4
+
+
+def test_a_path_with_a_null_byte_is_a_clean_error(tmp_path: Path) -> None:
+    with refuse("cannot list the tables folder: invalid path"):
+        delta_tables(Path(f"{tmp_path}/a\0b"))
+
+
 def test_a_hostile_name_is_escaped(tmp_path: Path) -> None:
     (tmp_path / "\x1b[31m").mkdir()
     with refuse("\\x1b[31m is not a Delta table folder"):
@@ -259,7 +280,7 @@ def test_a_hostile_name_is_escaped(tmp_path: Path) -> None:
 
 def test_a_broken_table_is_a_clean_error(spark: SparkSession, tmp_path: Path) -> None:
     delta_folder(tmp_path, "a")
-    with refuse("maintenance of a failed: "):
+    with refuse("maintenance of a failed: AnalysisException"):
         maintain(spark, str(tmp_path))
 
 
@@ -290,7 +311,7 @@ def test_the_notebook_maintains_every_table_of_the_lake(
     run_notebook(NOTEBOOK, tmp_path, spark, {})
     assert capsys.readouterr().out == f"{Maintained('t', 4, 1, 5, 5)}\n"
     assert values(spark, path) == list(range(12))
-    with refuse("retain_hours must be a whole number from 168"):
+    with refuse(RANGE):
         run_notebook(NOTEBOOK, tmp_path, spark, {"retain_hours": 1})
 
 
