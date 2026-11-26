@@ -7,7 +7,7 @@ import duckdb
 from pyspark.sql import SparkSession
 
 from ledgerfabric.pipeline import PipelineError, clean, read_file
-from ledgerfabric.stream import StreamError, parse_event
+from ledgerfabric.stream import StreamError, keep_entry, parse_event
 from ledgerfabric.tsql import TsqlError, to_duckdb
 
 GOLD = ["gold_trial_balance", "gold_ar_open_items", "gold_ap_open_items"]
@@ -107,20 +107,24 @@ def event_rows(folder: Path) -> list[tuple[Any, ...]]:
         raise TsqlError("the event folder is a link")
     try:
         with os.scandir(folder) as found:
-            names = [e.name for e in islice(found, MAX_EVENT_FILES + 1)]
+            entries = [
+                (e.name, e.is_dir(follow_symlinks=False))
+                for e in islice(found, MAX_EVENT_FILES + 1)
+            ]
     except OSError as error:
         raise TsqlError("cannot list the event folder") from error
-    if len(names) > MAX_EVENT_FILES:
+    if len(entries) > MAX_EVENT_FILES:
         raise TsqlError(f"the event folder has over {MAX_EVENT_FILES} entries")
-    names = sorted(n for n in names if not n.startswith((".", "_")))
+    try:
+        names = sorted(name for name, sub in entries if keep_entry(name, sub))
+    except StreamError as error:
+        raise TsqlError(str(error)) from error
     if not names:
         raise TsqlError("the event folder has no event files")
     rows = []
     left = MAX_EVENT_BYTES
     for name in names:
         label = clean(name)
-        if not name.endswith(".json"):
-            raise TsqlError(f"unexpected event file {label}")
         try:
             raw = read_file(folder / name, label, left)
             text = raw.decode("utf-8-sig")

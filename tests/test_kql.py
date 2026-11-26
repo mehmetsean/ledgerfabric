@@ -822,7 +822,7 @@ def test_the_twin_counts_copies_once_after_the_first_query(tmp_path: Path) -> No
     files = [[FIRST_EVENT, OTHER_EVENT], [FIRST_EVENT]]
     write_event_files(files, tmp_path / "events")
     (tmp_path / "events" / ".hidden").write_text("x", encoding="utf-8")
-    (tmp_path / "events" / "_SUCCESS").write_text("x", encoding="utf-8")
+    (tmp_path / "events" / ".cache").mkdir()
     numbers = run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
     assert numbers == {
         "events_received": [(3,)],

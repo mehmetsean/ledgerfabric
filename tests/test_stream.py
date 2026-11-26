@@ -334,13 +334,121 @@ def test_an_events_path_with_a_pattern_character_is_refused(
         run_stream(spark, str(tmp_path / f"run{mark}"), table, check)
 
 
-def test_the_stream_reads_files_with_any_ending(
+SUBFOLDER = "the events folder holds a subfolder "
+OTHER_ENTRIES = {
+    "text": ("notes.txt", False, "unexpected event file notes.txt"),
+    "upper": ("a.JSON", False, "unexpected event file a.JSON"),
+    "gzip": ("a.json.gz", False, "unexpected event file a.json.gz"),
+    "copying": ("a.json._COPYING_", False, "unexpected event file a.json._COPYING_"),
+    "underscore": ("_x.json", False, "unexpected event file _x.json"),
+    "underscore-key": ("_k=v.json", False, "unexpected event file _k=v.json"),
+    "success": ("_SUCCESS", False, "unexpected event file _SUCCESS"),
+    "folder": ("sub", True, SUBFOLDER + "sub"),
+    "key-folder": ("k=v", True, SUBFOLDER + "k=v"),
+    "json-folder": ("x.json", True, SUBFOLDER + "x.json"),
+    "meta-folder": ("_spark_metadata", True, SUBFOLDER + "_spark_metadata"),
+}
+
+
+def add_entry(folder: Path, name: str, sub: bool) -> None:
+    if sub:
+        (folder / name).mkdir()
+        folder = folder / name
+        name = "x.json"
+    (folder / name).write_text(line() + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("name", "sub", "message"), OTHER_ENTRIES.values(), ids=OTHER_ENTRIES
+)
+def test_the_stream_and_the_twin_refuse_the_same_entries(
+    spark: SparkSession, tmp_path: Path, name: str, sub: bool, message: str
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    add_entry(tmp_path / "events", name, sub)
+    with pytest.raises(StreamError, match=re.escape(message)):
+        run(spark, tmp_path)
+    assert not (tmp_path / "check").exists()
+    with pytest.raises(TsqlError, match=re.escape(message)):
+        run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
+
+
+def test_names_that_start_with_a_dot_are_skipped_by_both(
     spark: SparkSession, tmp_path: Path
 ) -> None:
     write_event_files([[A]], tmp_path / "events")
-    (tmp_path / "events" / "notes.txt").write_text(line() + "\n", encoding="utf-8")
-    (tmp_path / "events" / ".hidden").write_text("x", encoding="utf-8")
+    add_entry(tmp_path / "events", ".hidden.json", False)
+    add_entry(tmp_path / "events", ".cache", True)
+    assert run(spark, tmp_path) == 1
+    numbers = run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
+    assert numbers["events_received"] == [(1,)]
+
+
+def test_a_subfolder_added_before_a_later_run_is_refused(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    assert run(spark, tmp_path) == 1
+    add_entry(tmp_path / "events", "sub", True)
+    with pytest.raises(StreamError, match=re.escape(SUBFOLDER + "sub")):
+        run(spark, tmp_path)
+    assert stored(spark, tmp_path / "table") == [("a", 500, 0)]
+
+
+def test_a_missing_folder_or_a_file_path_is_refused(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    message = "cannot list the events folder"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        run(spark, tmp_path)
+    (tmp_path / "events").write_text(line() + "\n", encoding="utf-8")
+    message = "the events path is not a folder"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        run(spark, tmp_path)
+
+
+def old_file(folder: Path, text: str, mtime: int) -> None:
+    path = folder / "old.json"
+    path.write_text(text + "\n", encoding="utf-8")
+    os.utime(path, (mtime, mtime))
+
+
+DAY = 86_400
+OLD_TIMES = [stream.FIRST_MTIME - 8 * DAY, stream.FIRST_MTIME - 30 * DAY, 1]
+
+
+@pytest.mark.parametrize("mtime", OLD_TIMES, ids=["8-days", "30-days", "1970"])
+def test_an_old_file_on_a_later_run_is_read(
+    spark: SparkSession, tmp_path: Path, mtime: int
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    assert run(spark, tmp_path) == 1
+    old_file(tmp_path / "events", line(event_time="2030-01-01T00:00:00Z"), mtime)
     assert run(spark, tmp_path) == 2
+    assert stored(spark, tmp_path / "table") == [("a", 500, 0), ("b", 0, 500)]
+
+
+def test_an_old_broken_file_on_a_later_run_stops_the_stream(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    assert run(spark, tmp_path) == 1
+    old_file(tmp_path / "events", "{oops", stream.FIRST_MTIME - 30 * DAY)
+    with pytest.raises(StreamingQueryException, match=re.escape(NOT_JSON)):
+        run(spark, tmp_path)
+
+
+def test_a_file_changed_after_a_run_is_not_read_again(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    assert run(spark, tmp_path) == 1
+    path = tmp_path / "events" / "events_0000.json"
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(line() + "\n")
+    os.utime(path, (stream.FIRST_MTIME + 5, stream.FIRST_MTIME + 5))
+    assert run(spark, tmp_path) == 1
+    assert run(spark, tmp_path, "check2") == 2
 
 
 def test_a_replay_after_separate_runs_can_add_a_dropped_row(

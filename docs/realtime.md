@@ -28,7 +28,7 @@ Checks: `tests/test_stream.py::test_the_plan_is_late_exactly_where_it_says` comp
 
 ## Stream
 
-`run_stream` reads one file per micro-batch as text with the trigger `availableNow`, checks every line by the line rules below, sets a watermark on `event_time` (default 86400 seconds, from 1 to 31536000), drops copies with `dropDuplicatesWithinWatermark` on `line_id`, and inserts new ids with a Delta MERGE inside `foreachBatch`. It returns the number of rows in the table. It stops the query after 600 seconds. It refuses an events path that holds `*`, `?`, `[`, `]`, `{`, `}` or a backslash, because Spark reads such a path as a pattern. The reasons are in [adr/0010-streaming-in-spark.md](adr/0010-streaming-in-spark.md).
+`run_stream` first checks the events folder by the folder rules below. It then reads one file per micro-batch as text with the trigger `availableNow`, checks every line of each file it reads by the line rules below, sets a watermark on `event_time` (default 86400 seconds, from 1 to 31536000), drops copies with `dropDuplicatesWithinWatermark` on `line_id`, and inserts new ids with a Delta MERGE inside `foreachBatch`. It returns the number of rows in the table. It stops the query after 600 seconds. It refuses an events path that holds `*`, `?`, `[`, `]`, `{`, `}` or a backslash, because Spark reads such a path as a pattern. It sets the file source option `maxFileAge` to `1000000d`: the [Spark guide](https://spark.apache.org/docs/4.1.0/streaming/apis-on-dataframes-and-datasets.html) (read on 2026-11-25) says that by default a file more than one week older than the newest file is ignored after the first batch. With the option, a later run still reads such a file (`tests/test_stream.py::test_an_old_file_on_a_later_run_is_read`), and a broken line in it stops the stream (`tests/test_stream.py::test_an_old_broken_file_on_a_later_run_stops_the_stream`). The reasons are in [adr/0010-streaming-in-spark.md](adr/0010-streaming-in-spark.md).
 
 | Behavior | Test |
 | --- | --- |
@@ -44,12 +44,19 @@ Checks: `tests/test_stream.py::test_the_plan_is_late_exactly_where_it_says` comp
 | Bytes that are not UTF-8 stop the stream | `tests/test_stream.py::test_bytes_that_are_not_utf_8_stop_the_stream` |
 | An events path with a pattern character is refused | `tests/test_stream.py::test_an_events_path_with_a_pattern_character_is_refused` |
 
+Folder rules, used by the stream and the DuckDB twin (`tests/test_stream.py::test_the_stream_and_the_twin_refuse_the_same_entries`):
+
+- A file or folder whose name starts with `.` is skipped (`tests/test_stream.py::test_names_that_start_with_a_dot_are_skipped_by_both`).
+- Any other folder inside the events folder is refused, also one that appears before a later run (`tests/test_stream.py::test_a_subfolder_added_before_a_later_run_is_refused`).
+- Any other file must have a name that ends with `.json` and does not start with `_`. So names such as `a.JSON`, `a.json.gz`, `a.json._COPYING_`, `_x.json`, `_k=v.json` and `_SUCCESS` are refused.
+- `run_stream` refuses a missing events folder and an events path that is a file (`tests/test_stream.py::test_a_missing_folder_or_a_file_path_is_refused`).
+
 Line rules, used by the stream and the DuckDB twin (`tests/test_stream.py::test_the_twin_and_the_line_reader_refuse_the_same_lines`):
 
 - A line ends at LF. A line with only white space is skipped. A UTF-8 byte order mark at the start of a file is accepted (`tests/test_stream.py::test_a_mark_blank_lines_and_windows_line_ends_are_read`).
 - Every other line is UTF-8 and holds one JSON object and nothing else. A repeated key, `NaN` and `Infinity` are refused.
 - Every field is present and not null. `line_no`, `debit_cents` and `credit_cents` are whole numbers that fit the column. The other fields are texts, so a number as `account_id` is refused.
-- `event_time` is written like `2025-01-01T00:00:00Z`: no fraction and no other offset. It is after `1970-01-01T00:00:00Z`, because the stream drops older rows.
+- `event_time` is written like `2025-01-01T00:00:00Z`: no fraction and no other offset. It is after `1970-01-01T00:00:00Z`.
 - `line_id` is not blank and holds no NUL character.
 - Extra fields are ignored.
 
@@ -60,7 +67,9 @@ Limits:
 - A dropped late event is not stored anywhere else and is not counted by `run_stream`.
 - Copies of one `line_id` are assumed to be identical. If two copies in the same micro-batch differ, which one is kept is not defined.
 - A line that breaks a line rule surfaces as the Spark error `StreamingQueryException`. Spark and Delta errors are not wrapped.
-- `run_stream` reads the files of the events folder whatever their name ends with, except names that start with `.` or `_` (`tests/test_stream.py::test_the_stream_reads_files_with_any_ending`). The twin accepts only `.json` files and refuses links. `run_stream` has no cap on the size of a file or a line.
+- `run_stream` checks the folder once, before the query starts. A file or folder added while it runs is not checked by the folder rules.
+- A file that changes after a run read it is not read again by a later run with the same checkpoint (`tests/test_stream.py::test_a_file_changed_after_a_run_is_not_read_again`). The Spark guide asks for files to be placed whole, for example by a move.
+- The twin refuses links. `run_stream` has no check for links. `run_stream` has no cap on the size of a file or a line.
 - Each line is checked in a Python function, so the Spark workers need the `ledgerfabric` package.
 - The file order uses file times. Whether files in OneLake keep a useful order is not checked.
 - Speed and state size are not measured.
@@ -128,7 +137,7 @@ Other limits: the link check and the file read are separate steps, so a link swa
 
 ## DuckDB twin
 
-`ledgerfabric.twin.run_kql_twin` reads the `.json` files of one folder in Python, applies the line rules above, refuses another file or a link, skips names that start with `.` or `_`, reads at most 1000 entries and 5000000 bytes (rows are inserted one by one, so a larger cap would be slow), loads the rows into DuckDB, builds `ledger_lines_latest` as one row per `line_id`, and runs the three files in `kql_twin/`. It gives expected numbers for the queryset. It does not run or translate KQL, and it does not mirror the update policy. The queries are written by hand: only the tab titles are tied to the file names. `tests/test_kql.py::test_the_twin_numbers_equal_sums_from_the_csv` compares the numbers with sums read from the CSV file.
+`ledgerfabric.twin.run_kql_twin` reads the `.json` files of one folder in Python, applies the folder rules and the line rules above, refuses a link, reads at most 1000 entries and 5000000 bytes (rows are inserted one by one, and `tests/test_kql.py::test_the_twin_runs_a_folder_at_the_byte_cap_in_seconds` runs a folder at the byte cap in under 60 seconds), loads the rows into DuckDB, builds `ledger_lines_latest` as one row per `line_id`, and runs the three files in `kql_twin/`. It gives expected numbers for the queryset. It does not run or translate KQL, and it does not mirror the update policy. The queries are written by hand: only the tab titles are tied to the file names. `tests/test_kql.py::test_the_twin_numbers_equal_sums_from_the_csv` compares the numbers with sums read from the CSV file.
 
 ## Not run
 

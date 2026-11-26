@@ -12,6 +12,7 @@ from ledgerfabric.local import TWIN_NOTE
 from ledgerfabric.stream import (
     DELAY_SECONDS,
     MAX_DELAY_SECONDS,
+    MAX_FILE_AGE,
     TIMEOUT_SECONDS,
     plan_arrivals,
 )
@@ -97,9 +98,15 @@ def test_notebooks_call_no_notebookutils():
 
 
 def test_new_runtime_dependencies_need_no_other_package() -> None:
-    for name in ("sqlglot", "duckdb"):
+    for name in ("sqlglot", "duckdb", "py4j"):
         needed = [line for line in requires(name) or [] if "extra ==" not in line]
         assert needed == [], name
+
+
+def test_pyspark_needs_the_pinned_py4j() -> None:
+    needed = [line for line in requires("pyspark") or [] if line.startswith("py4j")]
+    assert needed == ["py4j<0.10.9.10,>=0.10.9.7"]
+    assert PINS["py4j"] == "0.10.9.9"
 
 
 DOCS = [
@@ -174,6 +181,7 @@ def test_realtime_page_states_the_rules_forms_and_numbers_of_the_code() -> None:
     assert f"up to {defaults['late'].default} other events" in page
     assert f"default {DELAY_SECONDS} seconds" in page
     assert f"after {TIMEOUT_SECONDS} seconds" in page
+    assert f"`maxFileAge` to `{MAX_FILE_AGE}`" in page
     assert (
         f"a file over {MAX_KQL_CHARS} bytes, or script text over "
         f"{MAX_KQL_CHARS} characters"

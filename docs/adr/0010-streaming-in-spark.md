@@ -22,7 +22,7 @@ Complexity, for b rows in a micro-batch, W distinct ids held inside the watermar
 
 These are bounds from the design. Run time and state size are not measured.
 
-Trade-off: late events are dropped without a copy elsewhere, and which ones are dropped depends on how events are grouped into files, see [../realtime.md](../realtime.md). The MERGE cost grows with the table.
+Trade-off: late events are dropped without a copy elsewhere, and which ones are dropped depends on how events are grouped into files. The stream reads only the files that the folder rules allow, and a file that changes after a run read it is not read again. Both are described in [../realtime.md](../realtime.md). The MERGE cost grows with the table.
 
 Check: `tests/test_stream.py::test_duplicates_and_disorder_inside_the_watermark_give_the_unique_events`, `tests/test_stream.py::test_a_second_run_and_a_replay_of_one_run_change_nothing`, `tests/test_stream.py::test_a_replay_after_separate_runs_can_add_a_dropped_row` and `tests/test_stream.py::test_a_batch_rerun_after_a_crash_adds_no_row_twice`.
 

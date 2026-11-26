@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from delta.tables import DeltaTable
+from py4j.protocol import Py4JError
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
@@ -39,6 +40,7 @@ SURROGATE = re.compile("[\ud800-\udfff]")
 PATTERN = re.compile(r"[*?\[\]{}\\]")
 TIMEOUT_SECONDS = 600
 FIRST_MTIME = 1_700_000_000
+MAX_FILE_AGE = "1000000d"
 
 Event = dict[str, Any]
 
@@ -252,6 +254,34 @@ def parse_lines(frame: DataFrame) -> DataFrame:
     return frame.select(row).where("row IS NOT NULL").select("row.*")
 
 
+def keep_entry(name: str, folder: bool) -> bool:
+    if name.startswith("."):
+        return False
+    label = clean(name)
+    if folder:
+        raise StreamError(f"the events folder holds a subfolder {label}")
+    if name.startswith("_") or not name.endswith(".json"):
+        raise StreamError(f"unexpected event file {label}")
+    return True
+
+
+def check_folder(spark: SparkSession, events: str) -> None:
+    jvm: Any = spark.sparkContext._jvm
+    conf = spark._jsparkSession.sessionState().newHadoopConf()
+    try:
+        path = jvm.org.apache.hadoop.fs.Path(events)
+        system = path.getFileSystem(conf)
+        if not system.getFileStatus(path).isDirectory():
+            raise StreamError("the events path is not a folder")
+        entries = [
+            (e.getPath().getName(), e.isDirectory()) for e in system.listStatus(path)
+        ]
+    except Py4JError:
+        raise StreamError("cannot list the events folder") from None
+    for name, folder in entries:
+        keep_entry(name, folder)
+
+
 def run_stream(
     spark: SparkSession,
     events: str,
@@ -262,8 +292,10 @@ def run_stream(
     check_delay(delay_seconds)
     if PATTERN.search(events):
         raise StreamError(BAD_PATH)
+    check_folder(spark, events)
     raw = (
         spark.readStream.option("maxFilesPerTrigger", 1)
+        .option("maxFileAge", MAX_FILE_AGE)
         .option("lineSep", "\n")
         .text(events)
     )
