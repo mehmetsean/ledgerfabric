@@ -374,6 +374,23 @@ def test_a_lost_data_file_does_not_pass(
     assert bad["silver_keys_unique"] is None
 
 
+@pytest.mark.parametrize(
+    "table",
+    [f"silver_{name}" for name in sorted(SPECS)]
+    + ["gold_trial_balance", "gold_ap_open_items", "gold_ar_open_items"],
+)
+def test_one_lost_data_file_fails_the_run(
+    spark: SparkSession, lake: Path, tmp_path: Path, table: str
+) -> None:
+    root = copy_lake(lake, tmp_path)
+    path = root / "Tables" / table
+    frame = spark.read.format("delta").load(str(path))
+    used = sorted(frame.inputFiles())
+    assert used
+    (path / used[0].rsplit("/", 1)[1]).unlink()
+    assert None in failed(spark, root).values()
+
+
 @pytest.mark.parametrize("option", IGNORE)
 def test_a_session_that_skips_files_is_refused(
     spark: SparkSession, lake: Path, option: str

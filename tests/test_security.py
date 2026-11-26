@@ -15,6 +15,7 @@ from ledgerfabric.security import (
     MAX_ASSIGNMENTS,
     MAX_MEMBERS,
     MAX_ROLES,
+    MAX_RULES,
     SecurityError,
     load_access_roles,
     load_role_assignments,
@@ -36,7 +37,7 @@ Change = Callable[[Any], Any]
 
 
 def refuse(message: str) -> Any:
-    return pytest.raises(SecurityError, match=re.escape(message))
+    return pytest.raises(SecurityError, match=f"^{re.escape(message)}$")
 
 
 def guid(number: int) -> str:
@@ -97,6 +98,9 @@ TOP = "role assignments must be an object with exactly the keys roleAssignments"
 LIST = f"roleAssignments must be a list of 1 to {MAX_ASSIGNMENTS} entries"
 ENTRY = "assignment 1 must be an object with exactly the keys principal, role"
 WHO = "assignment 1 principal must be an object with exactly the keys id, type"
+KIND = "assignment 1 principal type must be one of Group, ServicePrincipal, User"
+ROLE = "assignment 1 role must be one of Admin, Member, Contributor, Viewer"
+SHAPE = "role 1 must be an object with exactly the keys decisionRules, members, name"
 
 
 @pytest.mark.parametrize(
@@ -125,12 +129,12 @@ def test_bad_assignment_shape(tmp_path: Path, data: Any, message: str) -> None:
         ("id", "abc", "assignment 1 principal id is not a GUID"),
         ("id", 5, "assignment 1 principal id is not a GUID"),
         ("id", f"{ZERO}\n", "assignment 1 principal id is not a GUID"),
-        ("type", "group", "assignment 1 principal type must be one of Group, "),
-        ("type", "EntireTenant", "assignment 1 principal type must be one of "),
-        ("type", [], "assignment 1 principal type must be one of "),
-        ("role", "Owner", "assignment 1 role must be one of Admin, Member, "),
-        ("role", "admin", "assignment 1 role must be one of "),
-        ("role", None, "assignment 1 role must be one of "),
+        ("type", "group", KIND),
+        ("type", "EntireTenant", KIND),
+        ("type", [], KIND),
+        ("role", "Owner", ROLE),
+        ("role", "admin", ROLE),
+        ("role", None, ROLE),
     ],
 )
 def test_bad_assignment_value(
@@ -190,8 +194,8 @@ MEMBERS = f"role 1 members must be a list of 1 to {MAX_MEMBERS} entries"
 @pytest.mark.parametrize(
     "change, message",
     [
-        (lambda r: r.pop("members"), "role 1 must be an object with exactly"),
-        (lambda r: r.update(kind="Policy"), "role 1 must be an object with exactly"),
+        (lambda r: r.pop("members"), SHAPE),
+        (lambda r: r.update(kind="Policy"), SHAPE),
         (lambda r: r.update(name=""), NAME),
         (lambda r: r.update(name=5), NAME),
         (lambda r: r.update(name="1a"), NAME),
@@ -201,7 +205,10 @@ MEMBERS = f"role 1 members must be a list of 1 to {MAX_MEMBERS} entries"
         (lambda r: r.update(name="a" * 129), NAME),
         (lambda r: r.update(decisionRules=[]), RULES),
         (lambda r: r.update(decisionRules={}), RULES),
-        (lambda r: r.update(decisionRules=[5]), "role 1 rule 1 must be an object"),
+        (
+            lambda r: r.update(decisionRules=[5]),
+            "role 1 rule 1 must be an object with exactly the keys effect, permission",
+        ),
         (
             lambda r: rule(r).update(constraints={}),
             "role 1 rule 1 must be an object with exactly the keys effect, permission",
@@ -270,7 +277,7 @@ def test_bad_access_role(tmp_path: Path, change: Change, message: str) -> None:
         ([], "data access roles must be an object with exactly the keys value"),
         ({"value": {}}, f"value must be a list of 1 to {MAX_ROLES} entries"),
         ({"value": []}, f"value must be a list of 1 to {MAX_ROLES} entries"),
-        ({"value": [5]}, "role 1 must be an object with exactly the keys"),
+        ({"value": [5]}, SHAPE),
     ],
 )
 def test_bad_access_file_shape(tmp_path: Path, data: Any, message: str) -> None:
@@ -282,6 +289,16 @@ def test_role_names_are_unique_in_any_letter_case(tmp_path: Path) -> None:
     data = {"value": [access_role("Readers"), access_role("READERS")]}
     with refuse("role 2 repeats a role name"):
         load_access_roles(saved(tmp_path, data))
+
+
+def test_rule_count_limit(tmp_path: Path) -> None:
+    assert MAX_RULES == 500
+    role = access_role()
+    role["decisionRules"] *= MAX_RULES
+    assert load_access_roles(saved(tmp_path, {"value": [role]}))
+    role["decisionRules"].append(rule(role))
+    with refuse(RULES):
+        load_access_roles(saved(tmp_path, {"value": [role]}))
 
 
 def test_access_limits(tmp_path: Path) -> None:
@@ -300,12 +317,15 @@ def test_access_limits(tmp_path: Path) -> None:
         load_access_roles(saved(tmp_path, {"value": [role]}))
 
 
+SYNTAX = "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+
+
 @pytest.mark.parametrize("label", LOADERS)
 @pytest.mark.parametrize(
     "raw, message",
     [
         (b"\xff", "is not valid UTF-8"),
-        (b"{", "is not valid JSON: Expecting property name"),
+        (b"{", f"is not valid JSON: {SYNTAX}"),
         (b'{"a": 1, "a": 2}', "is not valid JSON: duplicate key 'a'"),
         (b"[" * 100_000, "is not valid JSON: nested too deep"),
         (b" " * (MAX_BYTES + 1), f"is larger than {MAX_BYTES} bytes"),
@@ -334,9 +354,9 @@ def test_links_folders_and_missing_files_are_refused(
 def test_a_hostile_key_is_escaped(tmp_path: Path) -> None:
     path = tmp_path / "file.json"
     path.write_text('{"\\u001b": 1, "\\u001b": 2}', encoding="utf-8")
-    with pytest.raises(SecurityError) as caught:
+    with refuse("role assignments is not valid JSON: duplicate key '\\x1b'") as got:
         load_role_assignments(path)
-    assert "\x1b" not in str(caught.value)
+    assert "\x1b" not in str(got.value)
 
 
 json_values = st.recursive(
@@ -409,6 +429,14 @@ def squeeze(text: str) -> str:
     return " ".join(text.split())
 
 
+def test_the_schema_and_the_mapping_table_say_what_is_documented() -> None:
+    assert squeeze(sql("01_schema.sql")) == "CREATE SCHEMA rls;"
+    assert squeeze(sql("02_account_access.sql")) == (
+        "CREATE TABLE rls.account_access ( user_name VARCHAR(256) NOT NULL, "
+        "account_id VARCHAR(50) NOT NULL );"
+    )
+
+
 def test_the_predicate_and_the_policy_say_what_is_documented() -> None:
     assert squeeze(sql("03_fn_account_filter.sql")) == (
         "CREATE FUNCTION rls.fn_account_filter(@account_id AS VARCHAR(50)) "
@@ -432,5 +460,7 @@ def test_the_filtered_column_has_the_parameter_type() -> None:
 
 def test_the_security_sql_is_not_inside_the_warehouse_item() -> None:
     item = ROOT / "workspace" / "wh_ledger.Warehouse"
-    for path in item.rglob("*.sql"):
+    files = list(item.rglob("*.sql"))
+    assert files
+    for path in files:
         assert "SECURITY POLICY" not in path.read_text(encoding="utf-8").upper()
