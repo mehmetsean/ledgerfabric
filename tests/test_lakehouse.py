@@ -190,6 +190,21 @@ def test_the_full_reload_refuses_a_blank_key_before_it_writes(
     assert files(tables) == before
 
 
+def test_the_full_reload_checks_every_table_before_the_first_write(
+    spark: SparkSession, tmp_path: Path
+):
+    tables = tmp_path / "Tables"
+    columns = "id string, d string, _batch_seq int"
+    for name, day in [("a", "2025-01-31"), ("b", "2025-01-01T")]:
+        bronze = spark.createDataFrame([("k", day, 1)], columns)
+        bronze.write.format("delta").save(str(tables / f"bronze_{name}"))
+    before = files(tables)
+    message = "b: 1 rows: the date d is not in the form YYYY-MM-DD"
+    with pytest.raises(BadValueError, match=f"^{re.escape(message)}$"):
+        full_reload(spark, str(tables), {"a": DATED, "b": DATED}, 9)
+    assert files(tables) == before
+
+
 def test_merge_reports_drift_before_writing(spark: SparkSession, tmp_path: Path):
     tables = tmp_path / "Tables"
     frame = rows_to_frame(spark, [{"id": "a", "w": "1"}], ["id", "w"])
