@@ -127,12 +127,12 @@ def test_script_exits_two_on_a_bad_file(
 def test_script_escapes_outside_text(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    data = body(status="Failed", message="\x1b[31m‮" + "x" * 500)
+    data = body(status="Failed", message="\x1b[31m\u202e" + "x" * 500)
     data["runs"][0]["batch_id"] = "b\n1"
     assert main([str(saved(tmp_path, data))]) == 1
     out = capsys.readouterr().out
     assert "\x1b" not in out
-    assert "‮" not in out
+    assert "\u202e" not in out
     assert "failed: b\\x0a1 load: \\x1b[31m\\u202e" in out
     assert max(len(line) for line in out.splitlines()) < 450
 
