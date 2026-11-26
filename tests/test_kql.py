@@ -89,6 +89,7 @@ ACCEPTED = [
     ],
     policy(POLICY.replace("true}", 'true, "PropagateIngestionProperties": false}')),
     policy(POLICY).replace("{ t | project", "{ t | join (u) on a | project"),
+    view("{ t | join (u | summarize by a) on a | summarize count() by a }"),
 ]
 
 
@@ -184,6 +185,13 @@ BROKEN = [
     ("view", view("{ t | where b > 0 }")),
     ("view", view("{ t | summarize count() by a | where a == '' }")),
     ("view", view("{ t | summarize n = count() by a | summarize sum(n) }")),
+    ("view", view("{ t | join (u | summarize count() by a) on a }")),
+    ("view", view("{ t | where a in ((u | summarize by a)) }")),
+    ("view", view("{ (t | summarize count() by a) }")),
+    (
+        "mapping",
+        mapping('[{"column": "a", "Properties": {"Ordinal": "abc"}}]', "csv"),
+    ),
     ("file", "/" * (MAX_CHARS + 1)),
 ]
 
@@ -278,6 +286,32 @@ ESCAPED = (
 def test_escaped_and_single_quoted_json_is_refused(command: str) -> None:
     found = check_script(TABLE + command)
     assert [p.message for p in found] == ["line 2: the text is not valid JSON"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        ".create-or-alter function f() { print 1 .drop table t }",
+        view("{ t | summarize count() by a .drop table t }"),
+        policy(POLICY).replace("f() { t", "f(n:long) { t"),
+    ],
+    ids=["function", "view", "parameters"],
+)
+def test_known_miss_the_check_passes_this_script(text: str) -> None:
+    assert check_script(text) == []
+
+
+@pytest.mark.parametrize(
+    ("rule", "text"),
+    [
+        ("column", ".create-merge table t (a:double)"),
+        ("column", ".create-merge table t (a:date)"),
+        ("mapping", mapping(ENTRY.replace("Properties", "properties"))),
+    ],
+    ids=["double", "date", "properties"],
+)
+def test_known_refusal_of_aliases_and_lowercase_keys(rule: str, text: str) -> None:
+    assert rules(text) == [rule]
 
 
 def test_the_findings_are_capped() -> None:
@@ -848,8 +882,8 @@ def test_the_twin_refuses_a_wrong_type(
 @pytest.mark.parametrize(
     ("name", "content", "message"),
     [
-        ("a.json", b"{", "a.json has a line that is not valid JSON"),
-        ("a.json", b"[1]", "a.json: an event has a missing field"),
+        ("a.json", b"{", "a.json: a line is not one JSON object"),
+        ("a.json", b"[1]", "a.json: a line is not one JSON object"),
         ("a.json", b"\xff", "a.json is not valid UTF-8"),
         ("a.JSON", b"", "unexpected event file a.JSON"),
         ("notes.txt", b"", "unexpected event file notes.txt"),
@@ -880,6 +914,17 @@ def test_the_twin_caps_entries_and_bytes(
     twin_refuses(tmp_path / "events", "events_0001.json is larger than")
     monkeypatch.setattr(twin, "MAX_EVENT_FILES", 1)
     twin_refuses(tmp_path / "events", "the event folder has over 1 entries")
+
+
+def test_the_twin_runs_a_folder_at_the_byte_cap_in_seconds(tmp_path: Path) -> None:
+    assert twin.MAX_EVENT_BYTES == 5_000_000
+    line = json.dumps(FIRST_EVENT, separators=(",", ":")) + "\n"
+    count = twin.MAX_EVENT_BYTES // len(line)
+    (tmp_path / "a.json").write_text(line * count, encoding="utf-8")
+    start = time.perf_counter()
+    numbers = run_kql_twin(tmp_path, ROOT / "kql_twin")
+    assert time.perf_counter() - start < 60
+    assert numbers["events_received"] == [(count,)]
 
 
 def test_the_twin_has_one_file_per_queryset_tab() -> None:

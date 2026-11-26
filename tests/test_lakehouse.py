@@ -264,6 +264,8 @@ def test_load_spec_reads_repo_file():
         ),
         ("[]", "spec must be an object with at least one table"),
         ("{}", "spec must be an object with at least one table"),
+        ('{"t": 1, "t": 2}', "spec is not valid JSON: duplicate key 't'"),
+        ("[" * 20000, "spec is not valid JSON: nested too deep"),
         ('{"t": 1}', "table t must be an object"),
         ('{"t": {"columns": {"a": "int"}}}', "table t needs a string key"),
         ('{"t": {"key": "a"}}', "table t needs a columns object"),

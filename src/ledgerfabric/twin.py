@@ -1,4 +1,3 @@
-import json
 import os
 from itertools import islice
 from pathlib import Path
@@ -7,9 +6,8 @@ from typing import Any
 import duckdb
 from pyspark.sql import SparkSession
 
-from ledgerfabric.items import no_duplicates
 from ledgerfabric.pipeline import PipelineError, clean, read_file
-from ledgerfabric.stream import COLUMNS, MAX_LINE_NO, MISSING, WHOLE
+from ledgerfabric.stream import StreamError, parse_event
 from ledgerfabric.tsql import TsqlError, to_duckdb
 
 GOLD = ["gold_trial_balance", "gold_ar_open_items", "gold_ap_open_items"]
@@ -26,7 +24,7 @@ DUCK_TYPES = {"string": "VARCHAR", "bigint": "BIGINT", "date": "DATE", "int": "I
 MAX_SQL_BYTES = 100_000
 KQL_TWIN_NAMES = ["events_received", "lines_by_period", "lines_by_account"]
 MAX_EVENT_FILES = 1000
-MAX_EVENT_BYTES = 100_000_000
+MAX_EVENT_BYTES = 5_000_000
 EVENT_TABLE = (
     "line_id VARCHAR, period VARCHAR, account_id VARCHAR, "
     "debit_cents BIGINT, credit_cents BIGINT"
@@ -97,20 +95,9 @@ def twin_from_lake(spark: SparkSession, root: Path, twin_dir: Path) -> dict[str,
 
 def event_row(line: str, label: str) -> tuple[Any, ...]:
     try:
-        event = json.loads(line, object_pairs_hook=no_duplicates)
-    except (ValueError, RecursionError) as error:
-        raise TsqlError(f"{label} has a line that is not valid JSON") from error
-    if not isinstance(event, dict) or any(event.get(c) is None for c in COLUMNS):
-        raise TsqlError(f"{label}: {MISSING}")
-    for column in COLUMNS:
-        value = event[column]
-        limit = MAX_LINE_NO if column == "line_no" else 2**63 - 1
-        if column in WHOLE:
-            good = type(value) is int and -limit - 1 <= value <= limit
-        else:
-            good = isinstance(value, str)
-        if not good:
-            raise TsqlError(f"{label}: {column} has the wrong type")
+        event = parse_event(line)
+    except StreamError as error:
+        raise TsqlError(f"{label}: {error}") from error
     names = ("line_id", "period", "account_id", "debit_cents", "credit_cents")
     return tuple(event[name] for name in names)
 

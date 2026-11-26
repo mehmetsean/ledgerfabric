@@ -28,26 +28,40 @@ Checks: `tests/test_stream.py::test_the_plan_is_late_exactly_where_it_says` comp
 
 ## Stream
 
-`run_stream` reads one file per micro-batch with the trigger `availableNow`, checks that every event has every field, sets a watermark on `event_time` (default 86400 seconds, from 1 to 31536000), drops copies with `dropDuplicatesWithinWatermark` on `line_id`, and inserts new ids with a Delta MERGE inside `foreachBatch`. It returns the number of rows in the table. It stops the query after 600 seconds. The reasons are in [adr/0010-streaming-in-spark.md](adr/0010-streaming-in-spark.md).
+`run_stream` reads one file per micro-batch as text with the trigger `availableNow`, checks every line by the line rules below, sets a watermark on `event_time` (default 86400 seconds, from 1 to 31536000), drops copies with `dropDuplicatesWithinWatermark` on `line_id`, and inserts new ids with a Delta MERGE inside `foreachBatch`. It returns the number of rows in the table. It stops the query after 600 seconds. It refuses an events path that holds `*`, `?`, `[`, `]`, `{`, `}` or a backslash, because Spark reads such a path as a pattern. The reasons are in [adr/0010-streaming-in-spark.md](adr/0010-streaming-in-spark.md).
 
 | Behavior | Test |
 | --- | --- |
 | Copies and disorder inside the watermark give the unique events | `tests/test_stream.py::test_duplicates_and_disorder_inside_the_watermark_give_the_unique_events` |
 | Hand-written files give hand-written rows, with one late event dropped | `tests/test_stream.py::test_hand_files_give_hand_rows` |
-| A second run and a replay with a new checkpoint change nothing | `tests/test_stream.py::test_a_second_run_and_a_full_replay_change_nothing` |
+| A second run changes nothing, and so does a replay with a new checkpoint of files that one run processed | `tests/test_stream.py::test_a_second_run_and_a_replay_of_one_run_change_nothing` |
+| After files arrived across separate runs, a replay with a new checkpoint can add a row that was dropped | `tests/test_stream.py::test_a_replay_after_separate_runs_can_add_a_dropped_row` |
 | A batch that runs again after a crash adds no row twice | `tests/test_stream.py::test_a_batch_rerun_after_a_crash_adds_no_row_twice` |
 | A stored row is never changed by a later copy | `tests/test_stream.py::test_a_stored_row_is_never_changed_by_a_later_copy` |
 | An event with a missing field stops the stream, and that batch is not written | `tests/test_stream.py::test_a_missing_field_stops_the_stream_before_the_write` |
 | A late event or a later copy with a missing field stops the stream too | `tests/test_stream.py::test_a_bad_event_that_would_be_dropped_still_stops_the_stream` |
-| A broken JSON line stops the stream | `tests/test_stream.py::test_a_broken_json_line_stops_the_stream` |
+| A line that breaks a line rule stops the stream, and that batch is not written | `tests/test_stream.py::test_a_bad_line_stops_the_stream_before_the_write` |
+| Bytes that are not UTF-8 stop the stream | `tests/test_stream.py::test_bytes_that_are_not_utf_8_stop_the_stream` |
+| An events path with a pattern character is refused | `tests/test_stream.py::test_an_events_path_with_a_pattern_character_is_refused` |
 
-Which late events are dropped: with one file per micro-batch in one run, a row is dropped when its event time is at or before the newest event time of the files before the previous one, minus the delay. So a row that is behind the watermark in the very next file is still kept (`tests/test_stream.py::test_a_row_behind_the_watermark_in_the_next_file_is_still_kept`). The result depends on how events are grouped into files. Files that arrive across separate runs are not tested.
+Line rules, used by the stream and the DuckDB twin (`tests/test_stream.py::test_the_twin_and_the_line_reader_refuse_the_same_lines`):
+
+- A line ends at LF. A line with only white space is skipped. A UTF-8 byte order mark at the start of a file is accepted (`tests/test_stream.py::test_a_mark_blank_lines_and_windows_line_ends_are_read`).
+- Every other line is UTF-8 and holds one JSON object and nothing else. A repeated key, `NaN` and `Infinity` are refused.
+- Every field is present and not null. `line_no`, `debit_cents` and `credit_cents` are whole numbers that fit the column. The other fields are texts, so a number as `account_id` is refused.
+- `event_time` is written like `2025-01-01T00:00:00Z`: no fraction and no other offset. It is after `1970-01-01T00:00:00Z`, because the stream drops older rows.
+- `line_id` is not blank and holds no NUL character.
+- Extra fields are ignored.
+
+Which late events are dropped: with one file per micro-batch in one run, a row is dropped when its event time is at or before the newest event time of the files before the previous one, minus the delay. So a row that is behind the watermark in the very next file is still kept (`tests/test_stream.py::test_a_row_behind_the_watermark_in_the_next_file_is_still_kept`). The result depends on how events are grouped into files. A later run with the same checkpoint starts from the saved watermark, so an old file that arrives after an earlier run can lose rows that a replay of all files in one run keeps (`tests/test_stream.py::test_a_replay_after_separate_runs_can_add_a_dropped_row`).
 
 Limits:
 
 - A dropped late event is not stored anywhere else and is not counted by `run_stream`.
 - Copies of one `line_id` are assumed to be identical. If two copies in the same micro-batch differ, which one is kept is not defined.
-- A missing field or a broken line surfaces as the Spark error `StreamingQueryException`. Spark and Delta errors are not wrapped.
+- A line that breaks a line rule surfaces as the Spark error `StreamingQueryException`. Spark and Delta errors are not wrapped.
+- `run_stream` reads the files of the events folder whatever their name ends with, except names that start with `.` or `_` (`tests/test_stream.py::test_the_stream_reads_files_with_any_ending`). The twin accepts only `.json` files and refuses links. `run_stream` has no cap on the size of a file or a line.
+- Each line is checked in a Python function, so the Spark workers need the `ledgerfabric` package.
 - The file order uses file times. Whether files in OneLake keep a useful order is not checked.
 - Speed and state size are not measured.
 
@@ -86,7 +100,7 @@ The script has no watermark step, so the late events that the Spark table drops 
 | `reference` | a table, column or function that is not defined above the command |
 | `mapping` | another kind than `json` or `csv`, bad JSON, an unknown or repeated column, or no `Path` starting with `$` (json) or `Ordinal` as digits in quotes (csv) |
 | `policy` | bad JSON, an unknown key, a wrong type, a `Query` other than `name()`, equal source and target, or a function that does not start with the source table or does not end by projecting the target columns in order |
-| `view` | a view that does not read its source table or does not end in one `summarize` |
+| `view` | a view that does not read its source table or does not end in one `summarize`; only pipes outside brackets separate steps |
 | `queryset` | no version, data sources or tabs; an empty or repeated source id; an unknown source type; a `Fabric` source whose `databaseItemId` or `databaseItemName` differs from the database item; an `AzureDataExplorer` source without `clusterUri` and `databaseName`; a tab without its four text fields, a repeated tab id or an unknown source; a query with bad brackets, an unread character or string, a dot at the start or after whitespace or `;` that is not followed by a dot or a digit, or a statement that starts with an unknown name |
 | `properties` | a database type other than `ReadWrite`, a parent id that is not the logical id of the Eventhouse, or a period not written like `P30D` |
 
@@ -98,10 +112,14 @@ Not checked:
 - A second statement in a query is found only after a `;` or a blank line.
 - Function bodies apart from the first and the last step of an update policy function. Other tables that such a function reads, for example in a `join`, are not checked.
 - Column types between a policy function and its target, and the encoding type value.
+- Command text after other text on a line inside a function or view body, for example `print 1 .drop table t`, passes (`tests/test_kql.py::test_known_miss_the_check_passes_this_script`).
+- A policy function that is declared with parameters and called as `name()` passes (the same test).
+- Operators inside brackets in a view body.
 
 Refused although KQL or Fabric may allow them:
 
 - Escape sequences in a quoted JSON list are not decoded, and JSON written with single quotes is not read. So the csv mapping example on the Git integration page is rejected (`tests/test_kql.py::test_escaped_and_single_quoted_json_is_refused`).
+- Type names outside the list read here (`bool datetime decimal dynamic guid int long real string timespan`), so aliases such as `double` and `date`, and the key `properties` in lower case in a mapping (`tests/test_kql.py::test_known_refusal_of_aliases_and_lowercase_keys`).
 - A csv `Ordinal` written as a number, mapping kinds other than `json` and `csv`, and a mapping name in triple backticks.
 - An update policy `Query` other than `name()`, policy keys other than `Source`, `Query`, `IsEnabled`, `IsTransactional` and `PropagateIngestionProperties` (so `ManagedIdentity` too), and a policy function that starts with `let`.
 - Queries that start with `let`, a view over another view, verbatim and `~~~` strings, and non-ASCII characters outside strings and comments.
@@ -110,7 +128,7 @@ Other limits: the link check and the file read are separate steps, so a link swa
 
 ## DuckDB twin
 
-`ledgerfabric.twin.run_kql_twin` reads the `.json` files of one folder in Python, refuses a missing field, a wrong type, another file or a link, skips names that start with `.` or `_`, reads at most 1000 entries and 100000000 bytes, loads the rows into DuckDB, builds `ledger_lines_latest` as one row per `line_id`, and runs the three files in `kql_twin/`. It gives expected numbers for the queryset. It does not run or translate KQL, and it does not mirror the update policy. The queries are written by hand: only the tab titles are tied to the file names. `tests/test_kql.py::test_the_twin_numbers_equal_sums_from_the_csv` compares the numbers with sums read from the CSV file.
+`ledgerfabric.twin.run_kql_twin` reads the `.json` files of one folder in Python, applies the line rules above, refuses another file or a link, skips names that start with `.` or `_`, reads at most 1000 entries and 5000000 bytes (rows are inserted one by one, so a larger cap would be slow), loads the rows into DuckDB, builds `ledger_lines_latest` as one row per `line_id`, and runs the three files in `kql_twin/`. It gives expected numbers for the queryset. It does not run or translate KQL, and it does not mirror the update policy. The queries are written by hand: only the tab titles are tied to the file names. `tests/test_kql.py::test_the_twin_numbers_equal_sums_from_the_csv` compares the numbers with sums read from the CSV file.
 
 ## Not run
 

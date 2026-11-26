@@ -3,7 +3,7 @@ import json
 import os
 import re
 import tempfile
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,8 @@ from ledgerfabric.stream import (
     run_stream,
     write_event_files,
 )
+from ledgerfabric.tsql import TsqlError
+from ledgerfabric.twin import run_kql_twin
 
 NOTEBOOK = ROOT / "workspace" / "nb_stream_events.Notebook"
 
@@ -86,7 +88,7 @@ def test_hand_files_give_hand_rows(spark: SparkSession, tmp_path: Path) -> None:
     assert stored(spark, tmp_path / "table") == HAND_ROWS
 
 
-def test_a_second_run_and_a_full_replay_change_nothing(
+def test_a_second_run_and_a_replay_of_one_run_change_nothing(
     spark: SparkSession, tmp_path: Path
 ) -> None:
     write_event_files(HAND, tmp_path / "events")
@@ -195,16 +197,162 @@ def test_a_row_behind_the_watermark_in_the_next_file_is_still_kept(
     assert run(spark, tmp_path) == 2
 
 
-def test_a_broken_json_line_stops_the_stream(
+def line(**changes: object) -> str:
+    return json.dumps({**B, **changes})
+
+
+NOT_JSON = "a line is not one JSON object"
+BAD_TIME = "event_time must look like 2025-01-01T00:00:00Z"
+BAD_ID = "line_id is blank or holds a NUL"
+TOO_OLD = "event_time must be after 1970-01-01T00:00:00Z"
+BAD_LINES = {
+    "broken": ("{oops", NOT_JSON),
+    "text-after": (line() + " garbage{", NOT_JSON),
+    "extra-brace": (line() + "}", NOT_JSON),
+    "two-objects": (line() + line(line_id="c"), NOT_JSON),
+    "array": (f"[{line()},{line(line_id='c')}]", NOT_JSON),
+    "bare-return": (line() + "\r" + line(line_id="c"), NOT_JSON),
+    "late-mark": ("\ufeff" + line(), NOT_JSON),
+    "constant": (line(extra=float("nan")), NOT_JSON),
+    "repeated-key": (line()[:-1] + ', "debit_cents": 9}', NOT_JSON),
+    "number-account": (line(account_id=1000), "account_id has the wrong type"),
+    "text-cents": (line(debit_cents="5"), "debit_cents has the wrong type"),
+    "lone-surrogate": (line(je_id="\ud800"), "je_id has the wrong type"),
+    "word-time": (line(event_time="abc"), BAD_TIME),
+    "year-time": (line(event_time="2025"), BAD_TIME),
+    "no-zone": (line(event_time="2025-01-01T00:00:00"), BAD_TIME),
+    "no-such-day": (line(event_time="2025-02-30T00:00:00Z"), BAD_TIME),
+    "end-break": (line(event_time="2025-01-01T00:00:00Z\n"), BAD_TIME),
+    "epoch": (line(event_time="1970-01-01T00:00:00Z"), TOO_OLD),
+    "before-epoch": (line(event_time="1969-12-31T23:59:59Z"), TOO_OLD),
+    "empty-id": (line(line_id=""), BAD_ID),
+    "blank-id": (line(line_id="  "), BAD_ID),
+    "nul-id": (line(line_id="a\0"), BAD_ID),
+}
+
+
+@pytest.mark.parametrize(("text", "message"), BAD_LINES.values(), ids=BAD_LINES)
+def test_the_twin_and_the_line_reader_refuse_the_same_lines(
+    tmp_path: Path, text: str, message: str
+) -> None:
+    with pytest.raises(StreamError, match=re.escape(message)):
+        stream.stream_row(text.encode())
+    (tmp_path / "a.json").write_bytes(f"{line()}\n{text}\n".encode())
+    with pytest.raises(TsqlError, match=re.escape(f"a.json: {message}")):
+        run_kql_twin(tmp_path, ROOT / "kql_twin")
+
+
+@pytest.mark.parametrize(("text", "message"), BAD_LINES.values(), ids=BAD_LINES)
+def test_a_bad_line_stops_the_stream_before_the_write(
+    spark: SparkSession, tmp_path: Path, text: str, message: str
+) -> None:
+    write_event_files([[A], []], tmp_path / "events")
+    path = tmp_path / "events" / "events_0001.json"
+    path.write_bytes(f"\n{text}\n".encode())
+    with pytest.raises(StreamingQueryException, match=re.escape(message)):
+        run(spark, tmp_path)
+    assert stored(spark, tmp_path / "table") == [("a", 500, 0)]
+
+
+def test_bytes_that_are_not_utf_8_stop_the_stream(
     spark: SparkSession, tmp_path: Path
 ) -> None:
     write_event_files([[A], []], tmp_path / "events")
-    (tmp_path / "events" / "events_0001.json").write_text("{oops\n", encoding="utf-8")
-    with pytest.raises(
-        StreamingQueryException, match=re.escape("[MALFORMED_RECORD_IN_PARSING")
-    ):
+    path = tmp_path / "events" / "events_0001.json"
+    path.write_bytes(line().encode().replace(b"manual", b"\xff"))
+    message = "a line is not valid UTF-8"
+    with pytest.raises(StreamingQueryException, match=re.escape(message)):
         run(spark, tmp_path)
+    with pytest.raises(StreamError, match=re.escape(message)):
+        stream.stream_row(b"\xff")
     assert stored(spark, tmp_path / "table") == [("a", 500, 0)]
+
+
+def test_a_mark_blank_lines_and_windows_line_ends_are_read(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[]], tmp_path / "events")
+    text = f"\ufeff{json.dumps(A)}\r\n\r\n   \r\n{line(extra=[1])}\r\n"
+    (tmp_path / "events" / "events_0000.json").write_bytes(text.encode())
+    assert run(spark, tmp_path) == 2
+    assert stored(spark, tmp_path / "table") == HAND_ROWS[:2]
+    numbers = run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
+    assert numbers["events_received"] == [(2,)]
+    assert stream.stream_row(b" \r") is None
+
+
+def test_the_first_second_after_1970_is_kept(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    first = {**A, "event_time": "1970-01-01T00:00:01Z"}
+    write_event_files([[first]], tmp_path / "events")
+    assert run(spark, tmp_path) == 1
+
+
+def test_a_line_is_read_into_the_schema_values() -> None:
+    assert stream.stream_row(line().encode()) == (
+        "b",
+        "J1",
+        1,
+        "2025-01",
+        "1000",
+        0,
+        500,
+        "manual",
+        datetime(2025, 1, 1, 0, 1, 35, tzinfo=UTC),
+    )
+
+
+@settings(max_examples=300, deadline=None)
+@given(
+    text=st.one_of(
+        st.text(),
+        st.text('{}[]",: 0a\\', max_size=60),
+        st.sampled_from(stream.COLUMNS).flatmap(
+            lambda name: st.one_of(st.text(), st.integers(), st.floats()).map(
+                lambda value: line(**{name: value})
+            )
+        ),
+        st.just("[" * 20000),
+        st.just("1" * 5000),
+    )
+)
+def test_any_line_is_read_or_gives_a_clean_error(text: str) -> None:
+    try:
+        stream.parse_event(text)
+    except StreamError:
+        pass
+
+
+@pytest.mark.parametrize("mark", list("*?[]{}\\"))
+def test_an_events_path_with_a_pattern_character_is_refused(
+    spark: SparkSession, tmp_path: Path, mark: str
+) -> None:
+    message = "the events path must not hold * ? [ ] { } or a backslash"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        table, check = str(tmp_path / "table"), str(tmp_path / "check")
+        run_stream(spark, str(tmp_path / f"run{mark}"), table, check)
+
+
+def test_the_stream_reads_files_with_any_ending(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    (tmp_path / "events" / "notes.txt").write_text(line() + "\n", encoding="utf-8")
+    (tmp_path / "events" / ".hidden").write_text("x", encoding="utf-8")
+    assert run(spark, tmp_path) == 2
+
+
+def test_a_replay_after_separate_runs_can_add_a_dropped_row(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    assert run(spark, tmp_path) == 1
+    old = tmp_path / "events" / "events_0001.json"
+    old.write_text(json.dumps(event("old", 5)) + "\n", encoding="utf-8")
+    os.utime(old, (1_700_000_001, 1_700_000_001))
+    assert run(spark, tmp_path) == 1
+    assert run(spark, tmp_path, "check2") == 2
 
 
 def test_an_empty_folder_gives_no_table(spark: SparkSession, tmp_path: Path) -> None:

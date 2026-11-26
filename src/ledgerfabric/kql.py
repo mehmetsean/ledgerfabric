@@ -152,6 +152,16 @@ def one_block(body: str) -> bool:
     return True
 
 
+def pipe_steps(masked: str) -> list[str]:
+    steps, depth, start = [], 0, 0
+    for index, char in enumerate(masked):
+        depth += (char in "([{") - (char in ")]}")
+        if char == "|" and depth == 0:
+            steps.append(masked[start:index])
+            start = index + 1
+    return [*steps, masked[start:]]
+
+
 def load_list(literal: str, rule: str) -> list[dict[str, Any]]:
     size = 3 if literal.startswith("```") else 1
     try:
@@ -189,7 +199,7 @@ def add_table(schema: Schema, name: str, body: str) -> None:
 
 def add_function(schema: Schema, name: str, body: str) -> None:
     new_name(schema, name)
-    steps = body[1:-1].split("|")
+    steps = pipe_steps(body[1:-1])
     words = steps[-1].split(None, 1)
     listed = words[1].split(",") if words[:1] == ["project"] and words[1:] else []
     schema.functions[name] = (steps[0].split(), [c.strip() for c in listed])
@@ -257,7 +267,7 @@ def add_encoding(schema: Schema, table: str, column: str, text: str) -> None:
 def add_view(schema: Schema, name: str, source: str, body: str) -> None:
     new_name(schema, name)
     known_table(schema, source)
-    steps = [step.split() for step in body[1:-1].split("|")]
+    steps = [step.split() for step in pipe_steps(body[1:-1])]
     uses = [step[:1] == ["summarize"] for step in steps]
     if steps[0] != [source] or uses.count(True) != 1 or not uses[-1]:
         raise KqlError("view", f"view {name} must read {source} and end in summarize")

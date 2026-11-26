@@ -4,7 +4,7 @@ import random
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +13,7 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from ledgerfabric.batches import BatchError, read_csv
+from ledgerfabric.items import no_duplicates
 from ledgerfabric.pipeline import clean
 
 SCHEMA = (
@@ -26,6 +27,16 @@ DELAY_SECONDS = 86_400
 MAX_DELAY_SECONDS = 31_536_000
 MAX_LINE_NO = 2**31 - 1
 MISSING = "an event has a missing field"
+NOT_JSON = "a line is not one JSON object"
+NOT_UTF8 = "a line is not valid UTF-8"
+BAD_TIME = "event_time must look like 2025-01-01T00:00:00Z"
+TOO_OLD = "event_time must be after 1970-01-01T00:00:00Z"
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+BAD_ID = "line_id is blank or holds a NUL"
+BAD_PATH = "the events path must not hold * ? [ ] { } or a backslash"
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+SURROGATE = re.compile("[\ud800-\udfff]")
+PATTERN = re.compile(r"[*?\[\]{}\\]")
 TIMEOUT_SECONDS = 600
 FIRST_MTIME = 1_700_000_000
 
@@ -182,10 +193,63 @@ def merge_events(spark: SparkSession, table: str, batch: DataFrame) -> None:
         batch.unpersist()
 
 
-def require_fields(frame: DataFrame) -> DataFrame:
-    missing = F.expr(" OR ".join(f"{name} IS NULL" for name in COLUMNS))
-    checked = F.when(missing, F.raise_error(F.lit(MISSING)))
-    return frame.withColumn("line_id", checked.otherwise(F.col("line_id")))
+def refuse_constant(name: str) -> None:
+    raise ValueError(name)
+
+
+def parse_time(text: str) -> datetime:
+    if not TIME.fullmatch(text):
+        raise StreamError(BAD_TIME)
+    try:
+        moment = datetime.fromisoformat(text)
+    except ValueError:
+        raise StreamError(BAD_TIME) from None
+    if moment <= EPOCH:
+        raise StreamError(TOO_OLD)
+    return moment
+
+
+def parse_event(line: str) -> Event:
+    try:
+        event = json.loads(
+            line, object_pairs_hook=no_duplicates, parse_constant=refuse_constant
+        )
+    except (ValueError, RecursionError):
+        raise StreamError(NOT_JSON) from None
+    if not isinstance(event, dict):
+        raise StreamError(NOT_JSON)
+    if any(event.get(name) is None for name in COLUMNS):
+        raise StreamError(MISSING)
+    for name in COLUMNS:
+        value = event[name]
+        if name in WHOLE:
+            limit = MAX_LINE_NO if name == "line_no" else 2**63 - 1
+            good = type(value) is int and -limit - 1 <= value <= limit
+        else:
+            good = isinstance(value, str) and not SURROGATE.search(value)
+        if not good:
+            raise StreamError(f"{name} has the wrong type")
+    if not event["line_id"].strip() or "\0" in event["line_id"]:
+        raise StreamError(BAD_ID)
+    values = {name: event[name] for name in COLUMNS}
+    values["event_time"] = parse_time(event["event_time"])
+    return values
+
+
+def stream_row(raw: bytes) -> tuple[Any, ...] | None:
+    try:
+        line = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise StreamError(NOT_UTF8) from None
+    if not line.strip():
+        return None
+    return tuple(parse_event(line).values())
+
+
+def parse_lines(frame: DataFrame) -> DataFrame:
+    reader = F.udf(stream_row, SCHEMA, useArrow=False).asNondeterministic()
+    row = reader(F.col("value").cast("binary")).alias("row")
+    return frame.select(row).where("row IS NOT NULL").select("row.*")
 
 
 def run_stream(
@@ -196,14 +260,15 @@ def run_stream(
     delay_seconds: int = DELAY_SECONDS,
 ) -> int:
     check_delay(delay_seconds)
+    if PATTERN.search(events):
+        raise StreamError(BAD_PATH)
     raw = (
-        spark.readStream.schema(SCHEMA)
-        .option("maxFilesPerTrigger", 1)
-        .option("mode", "FAILFAST")
-        .json(events)
+        spark.readStream.option("maxFilesPerTrigger", 1)
+        .option("lineSep", "\n")
+        .text(events)
     )
     source = (
-        require_fields(raw)
+        parse_lines(raw)
         .withWatermark("event_time", f"{delay_seconds} seconds")
         .dropDuplicatesWithinWatermark(["line_id"])
     )
