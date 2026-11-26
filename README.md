@@ -75,7 +75,7 @@ mkdir -p out
 .venv/bin/python scripts/monitor.py out/runs.json
 ```
 
-The first script refuses a records file that exists. The second exits with 0 when no step failed, 1 when a step failed and 2 when the file cannot be used.
+The first script refuses a records file that exists, and one name for both the page and the records. Error messages in a records file may hold local paths or data values, so do not commit or share the file without reading it. The second exits with 0 when no step failed, 1 when a step failed and 2 when the file cannot be used.
 
 To check the item folders by hand: `.venv/bin/python -c "from pathlib import Path; from ledgerfabric.items import check_workspace; print(check_workspace(Path('workspace')))"` prints `[]`.
 

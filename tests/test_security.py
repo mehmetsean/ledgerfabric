@@ -458,6 +458,25 @@ def test_the_filtered_column_has_the_parameter_type() -> None:
     assert "account_id VARCHAR(50) NOT NULL" in sql("02_account_access.sql")
 
 
+def test_the_example_role_reads_a_table_the_row_filter_does_not_cover() -> None:
+    [role] = load_access_roles(ROLES)
+    [member] = role["members"]["microsoftEntraMembers"]
+    assert member["objectId"] == "33333333-3333-3333-3333-333333333333"
+    paths = role["decisionRules"][0]["permission"][0]["attributeValueIncludedIn"]
+    assert "/Tables/gold_trial_balance" in paths
+    policy = squeeze(sql("04_policy.sql"))
+    assert "ON dw.fct_gl_line" in policy
+    assert "gold_trial_balance" not in policy
+
+
+def test_no_file_denies_select_on_the_mapping() -> None:
+    files = sorted(RLS.glob("*.sql"))
+    assert files
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        assert not re.search(r"\b(DENY|GRANT|REVOKE)\b", text, re.IGNORECASE)
+
+
 def test_the_security_sql_is_not_inside_the_warehouse_item() -> None:
     item = ROOT / "workspace" / "wh_ledger.Warehouse"
     files = list(item.rglob("*.sql"))

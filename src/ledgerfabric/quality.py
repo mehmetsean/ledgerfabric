@@ -2,10 +2,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import reduce
 
-from pyspark.sql import DataFrame, SparkSession
+from pyspark.sql import Column, DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from ledgerfabric.lakehouse import TableSpec, check_schema
+from ledgerfabric.session import refuse_skipping
 
 PAID_TABLES = (("ar_receipts", "ar_invoices"), ("ap_payments", "ap_invoices"))
 TABLES = ("ap_invoices", "ap_payments", "ar_invoices", "ar_receipts", "journal_lines")
@@ -17,10 +18,7 @@ NEEDED_NAMES = (
     "period",
     "vendor_id",
 )
-SKIP_OPTIONS = (
-    "spark.sql.files.ignoreMissingFiles",
-    "spark.sql.files.ignoreCorruptFiles",
-)
+BLANK = r"^[\p{Z}\p{Cc}\p{Cf}]*$"
 
 
 class QualityError(Exception):
@@ -71,17 +69,24 @@ def silver_journal_not_empty(lake: Lake) -> int:
     return int(lake.silver("journal_lines").limit(1).count() == 0)
 
 
+def missing(column: str, kind: str) -> Column:
+    value = F.col(column)
+    if kind != "string":
+        return value.isNull()
+    return value.isNull() | value.rlike(BLANK)
+
+
 def silver_values_present(lake: Lake) -> int:
     total = 0
     for name, spec in lake.specs.items():
         needed = [
-            column
+            missing(column, kind)
             for column, kind in spec.columns.items()
             if column == spec.key
             or column in NEEDED_NAMES
             or kind in ("date", "bigint")
         ]
-        empty = reduce(lambda a, b: a | b, [F.col(c).isNull() for c in needed])
+        empty = reduce(lambda a, b: a | b, needed)
         total += lake.silver(name).filter(empty).count()
     return total
 
@@ -198,11 +203,7 @@ def run_check(name: str, lake: Lake) -> CheckResult:
 def run_checks(
     spark: SparkSession, tables: str, specs: dict[str, TableSpec]
 ) -> list[CheckResult]:
-    for option in SKIP_OPTIONS:
-        if str(spark.conf.get(option, "false")).lower() == "true":
-            raise QualityError(
-                f"the session sets {option} to true, so rows could be skipped"
-            )
+    refuse_skipping(spark, QualityError)
     if sorted(specs) != list(TABLES):
         raise QualityError(
             "the table spec must hold exactly these tables: " + ", ".join(TABLES)

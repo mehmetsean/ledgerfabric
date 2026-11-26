@@ -10,7 +10,7 @@ Options:
 - Offer no hours setting and let each table decide.
 - Turn `spark.databricks.delta.vacuum.retentionWindowIgnore.enabled` off for the call, refuse fewer than 168 hours and refuse a table that sets `delta.deletedFileRetentionDuration`.
 
-Decision: the third. The session setting is put back after the call. Every table is checked before any table is changed.
+Decision: the third. The session setting is put back after the call. A session that sets `spark.sql.files.ignoreMissingFiles` or `spark.sql.files.ignoreCorruptFiles` to `true` is refused, so that `OPTIMIZE` does not rewrite a table without the rows of a skipped file. Every check runs before any table is changed.
 
 Trade-off: a table that wants its own retention, longer or shorter, cannot be maintained by this step. The behavior of the Fabric runtime is not checked.
 

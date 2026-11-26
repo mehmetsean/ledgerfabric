@@ -8,7 +8,7 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from flow_tools import ROOT, SPECS
-from ledgerfabric.lakehouse import build_gold
+from ledgerfabric.lakehouse import TableSpec, build_gold
 from ledgerfabric.quality import (
     CHECK_NAMES,
     CheckResult,
@@ -379,7 +379,7 @@ def test_a_lost_data_file_does_not_pass(
     [f"silver_{name}" for name in sorted(SPECS)]
     + ["gold_trial_balance", "gold_ap_open_items", "gold_ar_open_items"],
 )
-def test_one_lost_data_file_fails_the_run(
+def test_every_lost_data_file_fails_the_run(
     spark: SparkSession, lake: Path, tmp_path: Path, table: str
 ) -> None:
     root = copy_lake(lake, tmp_path)
@@ -387,15 +387,22 @@ def test_one_lost_data_file_fails_the_run(
     frame = spark.read.format("delta").load(str(path))
     used = sorted(frame.inputFiles())
     assert used
-    (path / used[0].rsplit("/", 1)[1]).unlink()
-    assert None in failed(spark, root).values()
+    for name in used:
+        data = path / name.rsplit("/", 1)[1]
+        kept = data.read_bytes()
+        data.unlink()
+        assert any(one_check(spark, root, c).bad is None for c in CHECK_NAMES), name
+        data.write_bytes(kept)
+        (path / f".{data.name}.crc").unlink(missing_ok=True)
+    require_clean(run_checks(spark, str(root / "Tables"), SPECS))
 
 
+@pytest.mark.parametrize("value", ["true", " TRUE "])
 @pytest.mark.parametrize("option", IGNORE)
 def test_a_session_that_skips_files_is_refused(
-    spark: SparkSession, lake: Path, option: str
+    spark: SparkSession, lake: Path, option: str, value: str
 ) -> None:
-    spark.conf.set(option, "true")
+    spark.conf.set(option, value)
     try:
         message = f"the session sets {option} to true, so rows could be skipped"
         with pytest.raises(QualityError, match=re.escape(message)):
@@ -419,6 +426,35 @@ def test_the_table_spec_must_hold_the_five_tables(
     )
     with pytest.raises(QualityError, match=re.escape(message)):
         run_checks(spark, str(lake / "Tables"), specs)
+
+
+@pytest.mark.parametrize(
+    "text, bad",
+    [
+        ("", 1),
+        ("   ", 1),
+        ("\t\n", 1),
+        ("\xa0\u3000", 1),
+        ("\u200b", 1),
+        (" x ", 0),
+    ],
+)
+def test_values_check_counts_a_blank_text(
+    spark: SparkSession, lake: Path, tmp_path: Path, text: str, bad: int
+) -> None:
+    root = copy_lake(lake, tmp_path)
+    table = "silver_journal_lines"
+    key = first_key(spark, root, table, "line_id")
+    overwrite(spark, root, table, on_row("line_id", key, "account_id", text))
+    assert one_check(spark, root, "silver_values_present").bad == bad
+
+
+def test_amounts_check_passes_over_a_table_without_amounts(
+    spark: SparkSession, lake: Path
+) -> None:
+    specs = {"journal_lines": TableSpec("line_id", {"line_id": "string"})}
+    check = Lake(spark, str(lake / "Tables"), specs)
+    assert run_check("silver_amounts_not_negative", check).bad == 0
 
 
 def test_require_clean_names_every_failed_check() -> None:

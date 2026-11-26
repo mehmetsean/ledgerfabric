@@ -181,6 +181,15 @@ def test_show_survives_a_closed_pipe(monkeypatch: pytest.MonkeyPatch) -> None:
         show(["y"])
 
 
+def test_show_writes_to_a_stream_that_is_not_a_text_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", stream)
+    show(["x", "y"])
+    assert stream.getvalue() == "x\ny\n"
+
+
 def test_script_exits_one_on_a_failed_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

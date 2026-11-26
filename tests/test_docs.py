@@ -1,8 +1,11 @@
 import inspect
 import re
+import subprocess
+import unicodedata
 from importlib.metadata import requires
 from pathlib import Path
 
+import pytest
 from list_licenses import NAMES, license_of
 
 from ledgerfabric.env import PINS
@@ -12,7 +15,7 @@ from ledgerfabric.local import TWIN_NOTE
 from ledgerfabric.maintenance import IGNORE_OPTION, MAX_RETAIN_HOURS, MIN_RETAIN_HOURS
 from ledgerfabric.monitor import MAX_LINE
 from ledgerfabric.pipeline import MAX_BYTES
-from ledgerfabric.quality import CHECK_NAMES, NEEDED_NAMES, SKIP_OPTIONS
+from ledgerfabric.quality import CHECK_NAMES, NEEDED_NAMES
 from ledgerfabric.report import DISCLAIMER
 from ledgerfabric.security import (
     MAX_ASSIGNMENTS,
@@ -22,6 +25,7 @@ from ledgerfabric.security import (
     PRINCIPAL_TYPES,
     WORKSPACE_ROLES,
 )
+from ledgerfabric.session import SKIP_OPTIONS
 from ledgerfabric.stream import (
     DELAY_SECONDS,
     MAX_DELAY_SECONDS,
@@ -251,6 +255,38 @@ def test_operations_page_lists_the_checks_and_limits_of_the_code() -> None:
     assert named
     for path in named:
         assert (ROOT / path).exists(), path
+
+
+HIDDEN = ("Cc", "Cf", "Cs", "Co", "Zl", "Zp", "Zs")
+
+
+def hidden(text: str) -> list[str]:
+    return [
+        f"U+{ord(c):04X}"
+        for c in text
+        if c not in " \t\n" and unicodedata.category(c) in HIDDEN
+    ]
+
+
+@pytest.mark.parametrize("code", [0, 13, 0xA0, 0x200B, 0x2028, 0x202E, 0xFEFF, 0xE000])
+def test_the_hidden_character_rule_finds_a_sample(code: int) -> None:
+    assert hidden(f"a{chr(code)}b") == [f"U+{code:04X}"]
+
+
+def test_no_tracked_file_holds_a_hidden_character() -> None:
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+        timeout=60,
+    ).stdout.decode()
+    names = [n for n in listed.split("\0") if n and (ROOT / n).is_file()]
+    assert "README.md" in names
+    for name in names:
+        assert not hidden(name), ascii(name)
+        text = (ROOT / name).read_bytes().decode("utf-8")
+        assert not hidden(text), (name, hidden(text)[:5])
 
 
 def test_the_readme_record_commands_name_real_options() -> None:

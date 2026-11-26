@@ -10,7 +10,7 @@ The notebook `nb_quality` reads the table spec, runs every check on the lakehous
 | --- | --- |
 | `silver_schema` | columns added, dropped or retyped in the silver tables against `config/tables.json`; columns that start with `_` are ignored |
 | `silver_journal_not_empty` | 1 when `silver_journal_lines` has no row |
-| `silver_values_present` | silver rows with a null in the key, in a `date` or `bigint` column, or in `account_id`, `customer_id`, `invoice_id`, `je_id`, `period` or `vendor_id` |
+| `silver_values_present` | silver rows with a null in the key, in a `date` or `bigint` column, or in `account_id`, `customer_id`, `invoice_id`, `je_id`, `period` or `vendor_id`; in the text columns among these, a blank value counts too |
 | `silver_keys_unique` | key values held by more than one row of a silver table |
 | `silver_amounts_not_negative` | silver rows with a `bigint` column below zero |
 | `silver_entries_balanced` | journal entries whose debit sum and credit sum differ |
@@ -19,7 +19,7 @@ The notebook `nb_quality` reads the table spec, runs every check on the lakehous
 | `gold_ap_open_items_match_silver` | the same for the open vendor invoices |
 | `gold_ar_open_items_match_silver` | the same for the open customer invoices |
 
-A changed gold row counts twice, once on each side. A check passes only with the number 0. A check that raises an error (for example on a missing table, or when it reads a lost data file) does not pass, and the other checks still run. Delta may answer a check from the statistics in its log without reading a file, so that check can pass although the file is gone. One lost data file in any silver or gold table still makes at least one check fail (`tests/test_quality.py::test_one_lost_data_file_fails_the_run`). A gold table whose column names or types differ fails with `columns or types differ`. The step refuses to start when the session sets `spark.sql.files.ignoreMissingFiles` or `spark.sql.files.ignoreCorruptFiles` to `true`, and when the table spec does not hold exactly the five tables.
+A changed gold row counts twice, once on each side. A check passes only with the number 0. A check that raises an error (for example on a missing table, or when it reads a lost data file) does not pass, and the other checks still run. Delta may answer a check from the statistics in its log without reading a file, so that check can pass although the file is gone. In the test lake, losing any one data file that a silver or gold table uses still makes at least one check raise an error (`tests/test_quality.py::test_every_lost_data_file_fails_the_run`). A gold table whose column names or types differ fails with `columns or types differ`. The step refuses to start when the session skips files (see below), and when the table spec does not hold exactly the five tables.
 
 Checks: `tests/test_quality.py` holds one broken table or more for each check.
 
@@ -28,10 +28,14 @@ Checks: `tests/test_quality.py` holds one broken table or more for each check.
 - A passed run shows only that these 10 numbers are 0. It does not show that the data is right.
 - The three gold checks compute gold from silver with a second copy of the rule. A rule that is wrong in both places passes.
 - An invoice paid for more than its amount passes every check (`tests/test_quality.py::test_an_overpaid_invoice_passes_every_check`).
-- A null in `line_no` or in a text column outside the list above is not counted. The empty table check looks at the journal only.
+- A null or blank value in `line_no` or in a text column outside the list above is not counted. Blank means empty or made only of Unicode separator, control or format characters (`tests/test_quality.py::test_values_check_counts_a_blank_text`). The empty table check looks at the journal only.
 - A receipt that names another customer than its invoice passes every check (`tests/test_quality.py::test_a_receipt_with_another_customer_passes_every_check`).
 - Bronze, the stream table and the Warehouse are not checked by this step.
 - Run time on large tables is not measured.
+
+## Sessions that skip files
+
+With `spark.sql.files.ignoreMissingFiles` or `spark.sql.files.ignoreCorruptFiles` set to `true`, Spark may skip a file and go on without its rows, and a write would then keep that result. The quality step, the maintenance step, the bronze load notebook, `merge_silver`, `build_gold` and `run_stream` refuse to start when either option is `true`, in any letter case and with spaces around it (`tests/test_session.py`, `tests/test_quality.py::test_a_session_that_skips_files_is_refused`, `tests/test_maintenance.py::test_a_session_that_skips_files_is_refused_before_anything_runs`). The options are read once at the start. A change during a step is not seen. The benchmark scripts reach the check only through `merge_silver` and `build_gold`.
 
 ## Table maintenance
 
@@ -39,7 +43,7 @@ The notebook `nb_maintenance` (not a pipeline step) runs `ledgerfabric.maintenan
 
 - `retain_hours` is a whole number from 168 to 87600, default 168. Fewer than 168 is refused, also when the session turns the Delta safety check off.
 - `VACUUM` deletes files in a table folder that the table does not use and that are older than the retention, including files Delta did not write (`tests/test_maintenance.py::test_optimize_compacts_and_vacuum_removes_only_old_unused_files`). The Delta docs say directories that begin with `_` are ignored; that is not tested here.
-- Before anything is changed, the step refuses: a missing or empty tables folder, a linked tables folder, an entry that is not a folder with a `_delta_log`, a link anywhere inside a table folder, a table folder that holds another `_delta_log` further down (a nested table, `tests/test_maintenance.py::test_a_table_inside_a_table_is_refused_before_anything_runs`), and a table that sets `delta.deletedFileRetentionDuration`. Names that start with a dot directly under the tables folder are skipped.
+- Before anything is changed, the step refuses: a session that skips files (see above), a missing or empty tables folder, a linked tables folder, an entry that is not a folder with a `_delta_log`, a link anywhere inside a table folder, a table folder that holds another `_delta_log` further down (a nested table, `tests/test_maintenance.py::test_a_table_inside_a_table_is_refused_before_anything_runs`), and a table that sets `delta.deletedFileRetentionDuration`. Names that start with a dot directly under the tables folder are skipped.
 - With the local Delta 4.1.0 and default settings the hours given to `vacuum` did not decide what was deleted, so the step turns `spark.databricks.delta.vacuum.retentionWindowIgnore.enabled` off for its call. See [adr/0016-vacuum-retention.md](adr/0016-vacuum-retention.md).
 - A failure in one table stops the run. Tables handled before it stay changed (`tests/test_maintenance.py::test_tables_handled_before_a_failure_stay_changed`).
 
@@ -77,7 +81,7 @@ Both loaders open the file without following a link, require a regular file of a
 
 ## Row level security
 
-The files in `security/rls/`, in order: a schema `rls`, a mapping table `rls.account_access` (`user_name`, `account_id`), an inline table-valued function `rls.fn_account_filter` and the policy `rls.account_policy`, a filter predicate on `dw.fct_gl_line`. A user sees a row when the mapping table holds the user name from `USER_NAME()` with that account or with `*`.
+The files in `security/rls/`, in order: a schema `rls`, a mapping table `rls.account_access` (`user_name`, `account_id`), an inline table-valued function `rls.fn_account_filter` and the policy `rls.account_policy`, a filter predicate on `dw.fct_gl_line`. The filter is written to show a row when the mapping table holds the user name from `USER_NAME()` with that account or with `*`.
 
 Status: **not run**. All four files pass the T-SQL lint. The sqlglot parser reads the first three as `CREATE` statements and keeps the policy as unread text, so the policy is only linted and compared with its expected text (`tests/test_security.py`).
 
@@ -88,11 +92,13 @@ Read this before running it:
 - Who may write to `rls.account_access`, or alter or drop the policy, decides who sees what. The workspace roles page lists writing data warehouses for Admin, Member and Contributor, so do not treat the policy as a control against them.
 - Only `dw.fct_gl_line` is filtered. The dimensions, the open item facts and the lakehouse gold tables are not. The page says row level security applies to queries on a Warehouse or SQL analytics endpoint.
 - How user names compare (letter case) depends on the Warehouse collation, which is not checked.
+- The example data access role member `33333333-3333-3333-3333-333333333333` is given `Read` on `gold_trial_balance`, so for such users the row filter on `dw.fct_gl_line` does not restrict the accounts they can read (`tests/test_security.py::test_the_example_role_reads_a_table_the_row_filter_does_not_cover`).
+- No file here denies `SELECT` on `rls.account_access`, so Warehouse readers may be able to read the mapping (`tests/test_security.py::test_no_file_denies_select_on_the_mapping`). Not verified on an engine.
 - The page describes side channel risks, for example errors that leak hidden values. Nothing here guards against them.
 
 ## Monitoring
 
-The demo script can keep what each pipeline step did. `scripts/demo.py --records <new file>` writes the records of all runs as JSON: batch id, activity, status, seconds, rows, message and error code. It refuses a path that exists. `scripts/monitor.py <file>` prints the number of runs and failed runs, one line per activity (succeeded, failed, skipped, longest seconds, last row count) and one line per failed step. The last row count is the latest one recorded, so a later step without a count does not clear it (`tests/test_monitor.py::test_last_rows_stay_when_a_later_run_records_none`). A failed step line longer than 400 characters is cut and ends in `...`. It exits with 0 when no step failed, 1 when a step failed and 2 when the file cannot be used. The file may hold at most 1000000 bytes. The commands are in the README.
+The demo script can keep what each pipeline step did. `scripts/demo.py --records <new file>` writes the records of all runs as JSON: batch id, activity, status, seconds, rows, message and error code. It refuses a path that exists. `scripts/monitor.py <file>` prints the number of runs and failed runs, one line per activity (succeeded, failed, skipped, longest seconds, last row count) and one line per failed step. The last row count is the latest one recorded, so a later step without a count does not clear it (`tests/test_monitor.py::test_last_rows_stay_when_a_later_run_records_none`). A failed step line longer than 400 characters is cut and ends in `...`. It exits with 0 when no step failed, 1 when a step failed and 2 when the file cannot be used. The file may hold at most 1000000 bytes. The commands are in the README. Error messages in a records file may hold local paths or data values, so do not commit or share the file without reading it.
 
 Checks: `tests/test_monitor.py`.
 

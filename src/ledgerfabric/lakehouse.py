@@ -9,6 +9,7 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
 from ledgerfabric.items import no_duplicates
+from ledgerfabric.session import refuse_skipping
 
 ROW_HASH = "_row_hash"
 BATCH_SEQ = "_batch_seq"
@@ -135,6 +136,7 @@ def merge_silver(
     batch: DataFrame,
     sequence: int,
 ) -> MergeCounts:
+    refuse_skipping(spark)
     typed = cast_strings(batch, spec)
     drift = check_schema(typed, spec.columns)
     if drift:
@@ -173,6 +175,8 @@ def save_gold(frame: DataFrame, tables: str, name: str) -> int:
 
 
 def build_gold(spark: SparkSession, tables: str) -> dict[str, int]:
+    refuse_skipping(spark)
+
     def silver(name: str) -> DataFrame:
         return spark.read.format("delta").load(f"{tables}/silver_{name}")
 

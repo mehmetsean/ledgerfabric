@@ -135,3 +135,30 @@ def test_hostile_path_is_escaped(
 ) -> None:
     assert main(["--out", "\x1b[31m/p.html"]) == 2
     assert capsys.readouterr().err == "error: folder \\x1b[31m does not exist\n"
+
+
+@pytest.mark.parametrize(
+    "out, records",
+    [
+        ("new.json", "new.json"),
+        ("new.json", "./sub/../new.json"),
+        ("new.json", "NEW.json"),
+        ("caf\u00e9.json", "cafe\u0301.json"),
+    ],
+)
+def test_one_name_for_both_files_is_refused_before_the_run(
+    here: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    out: str,
+    records: str,
+) -> None:
+    def no_run(*args: object) -> None:
+        raise AssertionError("the run started")
+
+    monkeypatch.setattr("demo.run_all", no_run)
+    Path("sub").mkdir()
+    assert main(["--out", out, "--records", str(here / records)]) == 2
+    expected = "error: --out and --records must name two different files\n"
+    assert capsys.readouterr().err == expected
+    assert [p.name for p in here.iterdir()] == ["sub"]

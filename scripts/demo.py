@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
@@ -90,6 +91,14 @@ def check_target(out: Path) -> None:
         raise ValueError(f"{clean(out)} is not a file")
 
 
+def same_name(first: Path, second: Path) -> bool:
+    names = [
+        unicodedata.normalize("NFC", str(path.resolve())).casefold()
+        for path in (first, second)
+    ]
+    return names[0] == names[1]
+
+
 def write_page(out: Path, text: str) -> None:
     check_target(out)
     try:
@@ -124,6 +133,8 @@ def main(argv: list[str]) -> int:
         check_target(out)
         if args.records:
             check_new_file(args.records)
+            if same_name(out, args.records):
+                raise ValueError("--out and --records must name two different files")
         with tempfile.TemporaryDirectory() as folder:
             runs, tables = run_all(args.months, args.seed, args.fail, Path(folder))
         data = json.loads(PIPELINE.read_text(encoding="utf-8-sig"))

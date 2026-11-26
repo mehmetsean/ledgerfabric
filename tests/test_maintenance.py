@@ -21,6 +21,7 @@ from ledgerfabric.maintenance import (
     maintain,
 )
 from ledgerfabric.quality import require_clean, run_checks
+from ledgerfabric.session import SKIP_OPTIONS
 from ledgerfabric.shim import run_notebook
 
 NOTEBOOK = ROOT / "workspace" / "nb_maintenance.Notebook"
@@ -173,6 +174,22 @@ def test_the_retention_floor_holds_when_delta_would_allow_less(
     finally:
         spark.conf.unset(option)
     assert values(spark, path, 0) == [0, 1, 2]
+
+
+@pytest.mark.parametrize("option", SKIP_OPTIONS)
+def test_a_session_that_skips_files_is_refused_before_anything_runs(
+    spark: SparkSession, tmp_path: Path, option: str
+) -> None:
+    path = small_files(spark, tmp_path, "t")
+    orphan(path, "old.parquet", EIGHT_DAYS)
+    before = sorted(str(p) for p in path.rglob("*"))
+    spark.conf.set(option, "true")
+    try:
+        with refuse(f"the session sets {option} to true, so rows could be skipped"):
+            maintain(spark, str(tmp_path / "Tables"))
+    finally:
+        spark.conf.unset(option)
+    assert sorted(str(p) for p in path.rglob("*")) == before
 
 
 def test_missing_and_empty_folders_are_refused(tmp_path: Path) -> None:

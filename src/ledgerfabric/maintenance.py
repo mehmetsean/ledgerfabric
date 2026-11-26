@@ -6,6 +6,7 @@ from delta.tables import DeltaTable
 from pyspark.sql import SparkSession
 
 from ledgerfabric.pipeline import clean
+from ledgerfabric.session import refuse_skipping
 
 MIN_RETAIN_HOURS = 168
 MAX_RETAIN_HOURS = 87_600
@@ -115,6 +116,7 @@ def maintain(
             f"retain_hours must be a whole number from {MIN_RETAIN_HOURS} "
             f"to {MAX_RETAIN_HOURS}"
         )
+    refuse_skipping(spark, MaintenanceError)
     folders = delta_tables(Path(tables))
     for folder in folders:
         try:

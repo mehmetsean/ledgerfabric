@@ -11,3 +11,4 @@
 - Warehouse item with DDL for 7 tables and the load procedure, T-SQL lint and parse, DuckDB twin of the load selects, and a stored procedure step in the pipeline that runs the twin locally.
 - Real time layer: event generator, Spark stream with a watermark and an insert-only MERGE, stream notebook, Eventhouse, KQL database and queryset items (KQL not run), KQL structure check and DuckDB twin of the queryset numbers.
 - Operations: data quality notebook as a pipeline step, table maintenance notebook (`OPTIMIZE`, `VACUUM`), role assignment and data access role files with a shape check, row level security SQL (not run) and a summary script over local run records.
+- The write steps and the quality step refuse a session that skips missing or corrupt files.

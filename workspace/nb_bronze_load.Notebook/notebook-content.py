@@ -26,6 +26,9 @@ batch_id = "batch_001_2025-01"
 
 from pyspark.sql import functions as F
 
+from ledgerfabric.session import refuse_skipping
+
+refuse_skipping(spark)
 names = ["journal_lines", "ar_invoices", "ar_receipts", "ap_invoices", "ap_payments"]
 sequence = int(batch_id.split("_")[1])
 for name in names:
