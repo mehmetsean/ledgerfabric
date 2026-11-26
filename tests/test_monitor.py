@@ -1,31 +1,39 @@
+import io
 import json
 import math
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
 import demo
 import pytest
+import run as benchmark
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from monitor import main
 
+from flow_tools import ROOT
 from ledgerfabric.monitor import (
     FORMAT,
+    MAX_LINE,
     ActivitySummary,
     MonitorError,
     check_new_file,
     load_runs,
     report_lines,
+    show,
     summarize,
     write_runs,
 )
-from ledgerfabric.pipeline import MAX_BYTES, PipelineRun, Record
+from ledgerfabric.pipeline import MAX_BYTES, PipelineRun, Record, clean
 from ledgerfabric.report import DISCLAIMER
 
 
 def refuse(message: str) -> Any:
-    return pytest.raises(MonitorError, match=re.escape(message))
+    return pytest.raises(MonitorError, match=f"^{re.escape(message)}$")
 
 
 def sample() -> list[tuple[str, PipelineRun]]:
@@ -95,6 +103,84 @@ def test_report_lines(tmp_path: Path) -> None:
     ]
 
 
+def test_last_rows_stay_when_a_later_run_records_none(tmp_path: Path) -> None:
+    path = tmp_path / "two.json"
+    write_runs(path, sample()[:2])
+    assert summarize(load_runs(path))[0] == ActivitySummary("load", 1, 1, 0, 4.0, 10)
+
+
+def test_a_cut_failure_line_is_marked() -> None:
+    wide = "\u202e" * 100
+    runs = [(wide, [Record(wide, "Failed", 0.0, None, wide)])]
+    line = report_lines(runs)[-1]
+    assert len(line) == MAX_LINE + 3
+    assert line.endswith("...")
+
+
+@pytest.mark.parametrize("name", ["", "a\0b"])
+def test_the_writer_gives_a_clean_error_for_a_bad_name(
+    tmp_path: Path, name: str
+) -> None:
+    path = tmp_path / name if name else tmp_path
+    message = f"{clean(path, 300)} already exists"
+    if name:
+        message = f"cannot write {clean(path, 300)}: invalid path"
+    with refuse(message):
+        write_runs(path, sample())
+
+
+def test_the_scripts_escape_unknown_arguments(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    for run in (main, demo.main, benchmark.main):
+        with pytest.raises(SystemExit) as caught:
+            run(["x", "\x1b[31m"])
+        assert caught.value.code == 2
+        err = capsys.readouterr().err
+        assert "\\x1b[31m" in err
+        assert "\x1b" not in err
+
+
+def test_the_script_prints_to_an_ascii_stdout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = saved(tmp_path, body(activity="caf\u00e9"))
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding="ascii"))
+    assert main([str(path)]) == 0
+    assert b"caf\\xe9: succeeded 1" in raw.getvalue()
+
+
+@pytest.mark.parametrize("name, code", [("ok", 0), ("failed", 1)])
+def test_a_closed_pipe_keeps_the_exit_code(
+    tmp_path: Path, name: str, code: int
+) -> None:
+    path = tmp_path / "runs.json"
+    write_runs(path, sample()[:1] if name == "ok" else sample())
+    read, write = os.pipe()
+    os.close(read)
+    try:
+        done = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "monitor.py"), str(path)],
+            stdout=write,
+            stderr=subprocess.PIPE,
+            timeout=60,
+        )
+    finally:
+        os.close(write)
+    assert done.returncode == code
+    assert done.stderr == b""
+
+
+def test_show_survives_a_closed_pipe(monkeypatch: pytest.MonkeyPatch) -> None:
+    read, write = os.pipe()
+    os.close(read)
+    with open(write, "w", encoding="utf-8") as stream:
+        monkeypatch.setattr(sys, "stdout", stream)
+        show(["x"])
+        show(["y"])
+
+
 def test_script_exits_one_on_a_failed_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -137,17 +223,22 @@ def test_script_escapes_outside_text(
     assert max(len(line) for line in out.splitlines()) < 450
 
 
+TOP = "run records must be an object with exactly the keys format, runs"
 RUNS = "runs must be a non-empty list"
 RUN = "run 1 must be an object with exactly the keys batch_id, records"
-RECORD = "run 1 record 1 must be an object with exactly the keys activity, "
+RECORD = (
+    "run 1 record 1 must be an object with exactly the keys activity, "
+    "error_code, message, rows, seconds, status"
+)
+STATUS = "run 1 record 1 status must be one of Succeeded, Failed, Skipped"
 FORM = f"run records must have the format {FORMAT}"
 
 
 @pytest.mark.parametrize(
     "data, message",
     [
-        ([], "run records must be an object with exactly the keys format, runs"),
-        ({"runs": []}, "run records must be an object with exactly the keys"),
+        ([], TOP),
+        ({"runs": []}, TOP),
         ({"format": "x", "runs": []}, FORM),
         ({"format": FORMAT, "runs": []}, RUNS),
         ({"format": FORMAT, "runs": {}}, RUNS),
@@ -183,8 +274,8 @@ ROWS = "run 1 record 1 rows must be null or a whole number from 0"
         ("activity", 1, "run 1 record 1 activity must be a text"),
         ("message", None, "run 1 record 1 message must be a text"),
         ("error_code", [], "run 1 record 1 error_code must be a text"),
-        ("status", "Running", "run 1 record 1 status must be one of Succeeded, "),
-        ("status", [], "run 1 record 1 status must be one of Succeeded, "),
+        ("status", "Running", STATUS),
+        ("status", [], STATUS),
         ("seconds", -0.1, SECONDS),
         ("seconds", True, SECONDS),
         ("seconds", "1", SECONDS),
@@ -211,11 +302,14 @@ def test_record_limits_are_accepted(tmp_path: Path, field: str, value: int) -> N
     assert getattr(record, field) == value
 
 
+SYNTAX = "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+
+
 @pytest.mark.parametrize(
     "raw, message",
     [
         (b"\xff", "run records is not valid UTF-8"),
-        (b"{", "run records is not valid JSON: Expecting property name"),
+        (b"{", f"run records is not valid JSON: {SYNTAX}"),
         (b'{"a": 1, "a": 2}', "run records is not valid JSON: duplicate key 'a'"),
         (b"[" * 100_000, "run records is not valid JSON: nested too deep"),
         (b" " * (MAX_BYTES + 1), f"run records is larger than {MAX_BYTES} bytes"),

@@ -1,4 +1,3 @@
-import argparse
 import os
 import platform
 import statistics
@@ -21,6 +20,7 @@ from ledgerfabric.lakehouse import (
     merge_silver,
     rows_to_frame,
 )
+from ledgerfabric.monitor import CleanParser
 from ledgerfabric.shim import get_spark
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -108,7 +108,7 @@ def machine_line(spark: SparkSession) -> str:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser()
+    parser = CleanParser()
     parser.add_argument("--months", type=int, default=12)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--runs", type=int, default=3)

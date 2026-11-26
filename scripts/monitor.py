@@ -1,13 +1,18 @@
-import argparse
 import sys
 from pathlib import Path
 
-from ledgerfabric.monitor import MonitorError, load_runs, report_lines
+from ledgerfabric.monitor import (
+    CleanParser,
+    MonitorError,
+    load_runs,
+    report_lines,
+    show,
+)
 from ledgerfabric.report import DISCLAIMER
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Summarize local run records")
+    parser = CleanParser(description="Summarize local run records")
     parser.add_argument("records", type=Path)
     args = parser.parse_args(argv)
     try:
@@ -15,9 +20,7 @@ def main(argv: list[str]) -> int:
     except MonitorError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
-    for line in report_lines(runs):
-        print(line)
-    print(DISCLAIMER)
+    show([*report_lines(runs), DISCLAIMER])
     return 1 if any(r.status == "Failed" for _, rs in runs for r in rs) else 0
 
 

@@ -1,10 +1,13 @@
+import argparse
+import io
 import json
 import math
 import os
+import sys
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from ledgerfabric.pipeline import (
     MAX_BYTES,
@@ -28,6 +31,23 @@ Runs = list[tuple[str, list[Record]]]
 
 class MonitorError(Exception):
     pass
+
+
+class CleanParser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        super().error(clean(message, 200))
+
+
+def show(lines: Sequence[str]) -> None:
+    out = sys.stdout
+    if isinstance(out, io.TextIOWrapper):
+        out.reconfigure(errors="backslashreplace")
+    try:
+        print("\n".join(lines), file=out, flush=True)
+    except BrokenPipeError:
+        null = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(null, out.fileno())
+        os.close(null)
 
 
 @dataclass(frozen=True)
@@ -72,6 +92,8 @@ def write_runs(path: Path, runs: Sequence[tuple[str, PipelineRun]]) -> None:
         raise MonitorError(
             f"cannot write {clean(path, 300)}: {clean(error.strerror)}"
         ) from error
+    except ValueError as error:
+        raise MonitorError(f"cannot write {clean(path, 300)}: invalid path") from error
 
 
 def need(ok: bool, message: str) -> None:
@@ -176,5 +198,6 @@ def report_lines(runs: Runs) -> list[str]:
     for batch, r in failures:
         detail = f"{r.error_code} {r.message}".strip()
         text = f"failed: {clean(batch)} {clean(r.activity)}: {clean(detail, 200)}"
-        lines.append(text[:MAX_LINE])
+        cut = "..." if len(text) > MAX_LINE else ""
+        lines.append(text[:MAX_LINE] + cut)
     return lines
