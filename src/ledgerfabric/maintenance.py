@@ -27,7 +27,7 @@ class Maintained:
 
 
 def delta_tables(tables: Path) -> list[Path]:
-    if tables.is_symlink():
+    if os.path.islink(tables):
         raise MaintenanceError("the tables folder is a link")
     try:
         children = sorted(tables.iterdir())
@@ -39,7 +39,8 @@ def delta_tables(tables: Path) -> list[Path]:
     if not found:
         raise MaintenanceError("the tables folder holds no table")
     for folder in found:
-        if folder.is_symlink() or not (folder / "_delta_log").is_dir():
+        log = os.path.join(folder, "_delta_log")
+        if os.path.islink(folder) or not os.path.isdir(log):
             raise MaintenanceError(f"{clean(folder.name)} is not a Delta table folder")
         if holds_link(folder):
             raise MaintenanceError(f"{clean(folder.name)} holds a link")

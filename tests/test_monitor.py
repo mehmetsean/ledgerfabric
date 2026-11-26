@@ -259,6 +259,18 @@ def test_the_writer_needs_a_folder(tmp_path: Path) -> None:
         check_new_file(path)
 
 
+def test_a_closed_folder_is_a_clean_error(tmp_path: Path) -> None:
+    folder = tmp_path / "closed"
+    folder.mkdir()
+    folder.chmod(0)
+    try:
+        path = folder / "r.json"
+        with refuse(f"cannot write {path}: Permission denied"):
+            write_runs(path, sample())
+    finally:
+        folder.chmod(0o755)
+
+
 def test_a_file_that_appears_after_the_check_is_kept(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

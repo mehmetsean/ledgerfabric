@@ -8,6 +8,7 @@ from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
 from flow_tools import ROOT, SPECS
+from ledgerfabric.lakehouse import build_gold
 from ledgerfabric.quality import (
     CHECK_NAMES,
     CheckResult,
@@ -154,6 +155,52 @@ def test_values_check_counts_a_null_debit_that_a_sum_would_skip(
     )
     overwrite(spark, root, table, on_row("line_id", zero, "debit_cents", None))
     assert failed(spark, root) == {"silver_values_present": 1}
+
+
+@pytest.mark.parametrize("column", ["line_no", "memo"])
+def test_a_null_in_a_column_outside_the_list_is_not_counted(
+    spark: SparkSession, lake: Path, tmp_path: Path, column: str
+) -> None:
+    root = copy_lake(lake, tmp_path)
+    table = "silver_journal_lines"
+    key = first_key(spark, root, table, "line_id")
+    overwrite(spark, root, table, on_row("line_id", key, column, None))
+    check = "silver_values_present"
+    assert one_check(spark, root, check) == CheckResult(check, 0)
+
+
+def test_a_null_period_is_counted(
+    spark: SparkSession, lake: Path, tmp_path: Path
+) -> None:
+    root = copy_lake(lake, tmp_path)
+    table = "silver_journal_lines"
+    key = first_key(spark, root, table, "line_id")
+    overwrite(spark, root, table, on_row("line_id", key, "period", None))
+    check = "silver_values_present"
+    assert one_check(spark, root, check) == CheckResult(check, 1)
+
+
+def test_an_overpaid_invoice_passes_every_check(
+    spark: SparkSession, lake: Path, tmp_path: Path
+) -> None:
+    root = copy_lake(lake, tmp_path)
+    table = "silver_ar_receipts"
+    key = first_key(spark, root, table, "receipt_id")
+    huge = on_row("receipt_id", key, "amount_cents", 10**12)
+    overwrite(spark, root, table, huge)
+    build_gold(spark, str(root / "Tables"))
+    assert failed(spark, root) == {}
+
+
+def test_a_receipt_with_another_customer_passes_every_check(
+    spark: SparkSession, lake: Path, tmp_path: Path
+) -> None:
+    root = copy_lake(lake, tmp_path)
+    table = "silver_ar_receipts"
+    key = first_key(spark, root, table, "receipt_id")
+    other = on_row("receipt_id", key, "customer_id", "SOMEONE-ELSE")
+    overwrite(spark, root, table, other)
+    assert failed(spark, root) == {}
 
 
 def test_unique_check_fails_on_a_repeated_key(

@@ -9,6 +9,18 @@ from ledgerfabric.env import PINS
 from ledgerfabric.kql import FORMS, MAX_ENTRIES, MAX_FINDINGS, POLICY_FLAGS, RULES
 from ledgerfabric.kql import MAX_CHARS as MAX_KQL_CHARS
 from ledgerfabric.local import TWIN_NOTE
+from ledgerfabric.maintenance import IGNORE_OPTION, MAX_RETAIN_HOURS, MIN_RETAIN_HOURS
+from ledgerfabric.pipeline import MAX_BYTES
+from ledgerfabric.quality import CHECK_NAMES, NEEDED_NAMES, SKIP_OPTIONS
+from ledgerfabric.report import DISCLAIMER
+from ledgerfabric.security import (
+    MAX_ASSIGNMENTS,
+    MAX_MEMBERS,
+    MAX_ROLES,
+    MAX_RULES,
+    PRINCIPAL_TYPES,
+    WORKSPACE_ROLES,
+)
 from ledgerfabric.stream import (
     DELAY_SECONDS,
     MAX_DELAY_SECONDS,
@@ -208,3 +220,38 @@ def test_public_docs_hold_no_runner_or_owner_notes() -> None:
         text = read(name)
         for word in banned:
             assert word not in text, (name, word)
+
+
+def test_operations_page_lists_the_checks_and_limits_of_the_code() -> None:
+    page = read("docs/operations.md")
+    assert table_first_cells(page, "Quality checks") == CHECK_NAMES
+    assert f"these {len(CHECK_NAMES)} numbers are 0" in page
+    assert "ten data quality checks" in read("README.md")
+    assert len(CHECK_NAMES) == 10
+    for name in NEEDED_NAMES:
+        assert f"`{name}`" in page
+    for option in SKIP_OPTIONS:
+        assert f"`{option}`" in page
+    assert f"from {MIN_RETAIN_HOURS} to {MAX_RETAIN_HOURS}, default" in page
+    assert f"Fewer than {MIN_RETAIN_HOURS} is refused" in page
+    assert f"`{IGNORE_OPTION}`" in page
+    assert f"accepts 1 to {MAX_ASSIGNMENTS} entries" in page
+    assert f"accepts 1 to {MAX_ROLES} roles" in page
+    assert f"1 to {MAX_RULES} rules per role" in page
+    assert f"1 to {MAX_MEMBERS} Microsoft Entra members" in page
+    assert page.count(f"at most {MAX_BYTES} bytes") == 2
+    for kind in [*PRINCIPAL_TYPES, *WORKSPACE_ROLES]:
+        assert f"`{kind}`" in page
+    adr = read("docs/adr/0016-vacuum-retention.md")
+    assert f"at least {MIN_RETAIN_HOURS} hours" in adr
+    assert DISCLAIMER in page
+    for path in re.findall(r"`(security/[^`]+)`", page):
+        assert (ROOT / path).exists(), path
+
+
+def test_the_readme_record_commands_name_real_options() -> None:
+    readme = read("README.md")
+    assert "scripts/demo.py --stable --records out/runs.json" in readme
+    assert "scripts/monitor.py out/runs.json" in readme
+    assert '"--records"' in read("scripts/demo.py")
+    assert "/out/\n" in read(".gitignore")

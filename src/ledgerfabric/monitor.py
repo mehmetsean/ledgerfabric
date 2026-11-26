@@ -41,9 +41,9 @@ class ActivitySummary:
 
 
 def check_new_file(path: Path) -> None:
-    if not path.parent.is_dir():
+    if not os.path.isdir(path.parent):
         raise MonitorError(f"folder {clean(path.parent, 300)} does not exist")
-    if path.is_symlink() or path.exists():
+    if os.path.lexists(path):
         raise MonitorError(f"{clean(path, 300)} already exists")
 
 

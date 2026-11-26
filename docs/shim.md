@@ -17,5 +17,5 @@ The notebooks in `workspace/` call no `notebookutils` or `mssparkutils` function
 
 - Run only trusted notebooks: `run_notebook` executes the cell text as Python.
 - The path rewrite is textual: a regex on quoted string literals, not a parse of the code. A notebook that builds a path from pieces is not mapped.
-- The silver, gold and stream notebooks import the `ledgerfabric` package. A Fabric environment with that package attached is not tried.
+- The silver, gold, stream, quality and maintenance notebooks import the `ledgerfabric` package. A Fabric environment with that package attached is not tried.
 - Spark local mode is not a Fabric Spark pool.

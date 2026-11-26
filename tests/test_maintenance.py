@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import Any
@@ -8,7 +9,8 @@ import pytest
 from delta.tables import DeltaTable
 from pyspark.sql import SparkSession
 
-from flow_tools import ROOT
+from flow_tools import GOLD, ROOT, SPECS, snapshot
+from ledgerfabric import maintenance
 from ledgerfabric.maintenance import (
     IGNORE_OPTION,
     MAX_RETAIN_HOURS,
@@ -18,6 +20,7 @@ from ledgerfabric.maintenance import (
     delta_tables,
     maintain,
 )
+from ledgerfabric.quality import require_clean, run_checks
 from ledgerfabric.shim import run_notebook
 
 NOTEBOOK = ROOT / "workspace" / "nb_maintenance.Notebook"
@@ -227,6 +230,27 @@ def test_a_link_inside_a_table_is_refused_before_anything_runs(
     assert len(list(first.glob("*.parquet"))) == 4
 
 
+@pytest.mark.parametrize(
+    "closed, message",
+    [
+        ("a", "a is not a Delta table folder"),
+        ("a/_delta_log", "cannot read a table folder: Permission denied"),
+        ("", "cannot list the tables folder: Permission denied"),
+    ],
+)
+def test_a_closed_folder_is_a_clean_error(
+    tmp_path: Path, closed: str, message: str
+) -> None:
+    delta_folder(tmp_path / "Tables", "a")
+    target = tmp_path / "Tables" / closed
+    target.chmod(0)
+    try:
+        with refuse(message):
+            delta_tables(tmp_path / "Tables")
+    finally:
+        target.chmod(0o755)
+
+
 def test_a_hostile_name_is_escaped(tmp_path: Path) -> None:
     (tmp_path / "\x1b[31m").mkdir()
     with refuse("\\x1b[31m is not a Delta table folder"):
@@ -239,6 +263,26 @@ def test_a_broken_table_is_a_clean_error(spark: SparkSession, tmp_path: Path) ->
         maintain(spark, str(tmp_path))
 
 
+def test_tables_handled_before_a_failure_stay_changed(
+    spark: SparkSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = small_files(spark, tmp_path, "a")
+    small_files(spark, tmp_path, "b")
+    old = orphan(first, "old.parquet", EIGHT_DAYS)
+
+    def second_fails(folder: Path) -> int:
+        if folder.name == "b":
+            raise OSError("planted")
+        return real(folder)
+
+    real = maintenance.data_files
+    monkeypatch.setattr(maintenance, "data_files", second_fails)
+    with refuse("maintenance of b failed: OSError"):
+        maintain(spark, str(tmp_path / "Tables"))
+    assert not old.exists()
+    assert values(spark, first) == list(range(12))
+
+
 def test_the_notebook_maintains_every_table_of_the_lake(
     spark: SparkSession, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -248,3 +292,18 @@ def test_the_notebook_maintains_every_table_of_the_lake(
     assert values(spark, path) == list(range(12))
     with refuse("retain_hours must be a whole number from 168"):
         run_notebook(NOTEBOOK, tmp_path, spark, {"retain_hours": 1})
+
+
+def test_the_whole_flow_lake_keeps_its_rows_and_passes_the_checks(
+    spark: SparkSession, lake: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "lake"
+    shutil.copytree(lake, root)
+    tables = str(root / "Tables")
+    before = snapshot(spark, tables)
+    assert all(before[name] for name in GOLD)
+    done = maintain(spark, tables)
+    assert len(done) == 2 * len(SPECS) + len(GOLD)
+    assert sum(d.compacted for d in done) > 0
+    assert snapshot(spark, tables) == before
+    require_clean(run_checks(spark, tables, SPECS))

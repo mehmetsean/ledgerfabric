@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from pyspark.sql import SparkSession
+from pyspark.sql import functions as F
 
 from ledgerfabric.batches import Batch, split_batches, write_batch_files
 from ledgerfabric.local import (
@@ -433,3 +434,35 @@ def test_the_pipeline_activity_points_at_the_warehouse_item() -> None:
         "artifactId": platform["config"]["logicalId"],
         "workspaceId": "00000000-0000-0000-0000-000000000000",
     }
+
+
+def test_a_failed_quality_check_takes_its_failure_branch(
+    spark: SparkSession, good_run: GoodRun, tmp_path: Path
+) -> None:
+    source, batches, _ = good_run
+    root = tmp_path / "lake"
+    shutil.copytree(source, root)
+    path = str(root / "Tables" / "silver_ar_receipts")
+    stray = spark.read.format("delta").load(path).limit(1)
+    stray = stray.withColumn("receipt_id", F.lit("PLANTED"))
+    stray = stray.withColumn("invoice_id", F.lit("NO-SUCH-INVOICE"))
+    stray.write.format("delta").mode("append").save(path)
+    runner = make_runner(WORKSPACE, root, spark)
+    procedure = make_procedure_runner(WORKSPACE, root, spark, TWIN)
+    params = {"batch_id": batches[-1].batch_id}
+    run = run_local(PIPELINE, params, runner, run_procedure=procedure)
+    seen = {r.activity: r.status for r in run.records}
+    assert seen["wh_load_ledger"] == "Succeeded"
+    assert seen["nb_quality"] == "Failed"
+    assert seen["fail_quality"] == "Failed"
+    check = next(r for r in run.records if r.activity == "nb_quality")
+    assert check.message == "quality checks failed: silver_payments_have_invoice (1)"
+    branch = next(r for r in run.records if r.activity == "fail_quality")
+    assert branch.error_code == "LF_QUALITY"
+    assert run.exit_code == 1
+
+
+def test_a_passed_quality_step_reports_zero_rows(good_run: GoodRun) -> None:
+    _, _, runs = good_run
+    record = next(r for r in runs[-1].records if r.activity == "nb_quality")
+    assert (record.status, record.rows) == ("Succeeded", 0)

@@ -8,6 +8,7 @@ import pytest
 from ledgerfabric.pipeline import PipelineRun, Record
 from ledgerfabric.report import (
     DISCLAIMER,
+    QUALITY_NOTE,
     STATUS_ROWS,
     TABLE_ROWS,
     WAREHOUSE_NOTE,
@@ -98,6 +99,13 @@ def test_warehouse_note_is_shown_only_with_a_procedure_activity() -> None:
         or item["name"] in ("fail_bronze", "fail_silver", "fail_gold")
     ]
     assert "Warehouse step" not in render_page("T", plain, [], [])
+
+
+def test_quality_note_is_shown_only_with_the_quality_activity() -> None:
+    assert f"<p>{QUALITY_NOTE}</p>" in render_page("T", DATA, [], [])
+    plain = json.loads(json.dumps(DATA))
+    plain["properties"]["activities"] = plain["properties"]["activities"][:1]
+    assert "Quality step" not in render_page("T", plain, [], [])
 
 
 def test_run_table_shows_the_message_of_a_step_that_succeeded() -> None:

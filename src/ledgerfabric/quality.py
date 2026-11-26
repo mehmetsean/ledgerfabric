@@ -9,7 +9,14 @@ from ledgerfabric.lakehouse import TableSpec, check_schema
 
 PAID_TABLES = (("ar_receipts", "ar_invoices"), ("ap_payments", "ap_invoices"))
 TABLES = ("ap_invoices", "ap_payments", "ar_invoices", "ar_receipts", "journal_lines")
-ID_COLUMNS = ("account_id", "je_id", "invoice_id", "vendor_id", "customer_id")
+NEEDED_NAMES = (
+    "account_id",
+    "customer_id",
+    "invoice_id",
+    "je_id",
+    "period",
+    "vendor_id",
+)
 SKIP_OPTIONS = (
     "spark.sql.files.ignoreMissingFiles",
     "spark.sql.files.ignoreCorruptFiles",
@@ -70,7 +77,9 @@ def silver_values_present(lake: Lake) -> int:
         needed = [
             column
             for column, kind in spec.columns.items()
-            if column == spec.key or column in ID_COLUMNS or kind in ("date", "bigint")
+            if column == spec.key
+            or column in NEEDED_NAMES
+            or kind in ("date", "bigint")
         ]
         empty = reduce(lambda a, b: a | b, [F.col(c).isNull() for c in needed])
         total += lake.silver(name).filter(empty).count()
