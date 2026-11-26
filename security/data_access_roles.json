@@ -1,0 +1,36 @@
+{
+  "value": [
+    {
+      "name": "LedgerGoldReaders",
+      "decisionRules": [
+        {
+          "effect": "Permit",
+          "permission": [
+            {
+              "attributeName": "Path",
+              "attributeValueIncludedIn": [
+                "/Tables/gold_trial_balance",
+                "/Tables/gold_ap_open_items",
+                "/Tables/gold_ar_open_items"
+              ]
+            },
+            {
+              "attributeName": "Action",
+              "attributeValueIncludedIn": [
+                "Read"
+              ]
+            }
+          ]
+        }
+      ],
+      "members": {
+        "microsoftEntraMembers": [
+          {
+            "tenantId": "00000000-0000-0000-0000-000000000000",
+            "objectId": "33333333-3333-3333-3333-333333333333"
+          }
+        ]
+      }
+    }
+  ]
+}
