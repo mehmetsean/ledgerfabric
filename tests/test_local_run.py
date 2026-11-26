@@ -146,6 +146,7 @@ def test_notebook_folders_are_found_by_logical_id() -> None:
     assert sorted(f.name for f in folders.values()) == [
         "nb_bronze_load.Notebook",
         "nb_gold_build.Notebook",
+        "nb_maintenance.Notebook",
         "nb_silver_merge.Notebook",
         "nb_stream_events.Notebook",
     ]
