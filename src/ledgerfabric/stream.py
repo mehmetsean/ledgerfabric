@@ -17,6 +17,7 @@ from pyspark.sql import functions as F
 from ledgerfabric.batches import BatchError, read_csv
 from ledgerfabric.items import no_duplicates
 from ledgerfabric.pipeline import clean
+from ledgerfabric.session import refuse_skipping
 
 SCHEMA = (
     "line_id string, je_id string, line_no int, period string, account_id string, "
@@ -331,6 +332,7 @@ def run_stream(
     delay_seconds: int = DELAY_SECONDS,
 ) -> int:
     check_delay(delay_seconds)
+    refuse_skipping(spark, StreamError)
     if PATTERN.search(events):
         raise StreamError(BAD_PATH)
     check_folder(spark, events)

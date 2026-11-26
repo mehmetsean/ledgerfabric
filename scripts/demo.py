@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import tempfile
+import unicodedata
 from collections.abc import Callable
 from pathlib import Path
 
@@ -13,6 +14,13 @@ from synthbiz.io import write_dataset
 
 from ledgerfabric.batches import split_batches, write_batch_files
 from ledgerfabric.local import make_procedure_runner, make_runner
+from ledgerfabric.monitor import (
+    CleanParser,
+    MonitorError,
+    check_new_file,
+    show,
+    write_runs,
+)
 from ledgerfabric.pipeline import PipelineRun, clean, run_local
 from ledgerfabric.report import TABLE_ROWS, TableView, render_page
 from ledgerfabric.shim import get_spark
@@ -83,6 +91,14 @@ def check_target(out: Path) -> None:
         raise ValueError(f"{clean(out)} is not a file")
 
 
+def same_name(first: Path, second: Path) -> bool:
+    names = [
+        unicodedata.normalize("NFC", str(path.resolve())).casefold()
+        for path in (first, second)
+    ]
+    return names[0] == names[1]
+
+
 def write_page(out: Path, text: str) -> None:
     check_target(out)
     try:
@@ -103,17 +119,22 @@ def write_page(out: Path, text: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="Run the pipeline locally")
+    parser = CleanParser(description="Run the pipeline locally")
     parser.add_argument("--fail", action="store_true", help="plant a failure")
     parser.add_argument("--stable", action="store_true", help="leave out seconds")
     parser.add_argument("--months", type=count_arg(1, 24), default=3)
     parser.add_argument("--seed", type=count_arg(0, 1_000_000), default=42)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--records", type=Path, help="new run records file")
     args = parser.parse_args(argv)
     name = "failure.html" if args.fail else "index.html"
     out = args.out or ROOT / "docs" / "demo" / name
     try:
         check_target(out)
+        if args.records:
+            check_new_file(args.records)
+            if same_name(out, args.records):
+                raise ValueError("--out and --records must name two different files")
         with tempfile.TemporaryDirectory() as folder:
             runs, tables = run_all(args.months, args.seed, args.fail, Path(folder))
         data = json.loads(PIPELINE.read_text(encoding="utf-8-sig"))
@@ -125,13 +146,16 @@ def main(argv: list[str]) -> int:
             gold = f"Gold tables (after {runs[0][0]} only)"
         page = render_page(title, data, runs, tables, not args.stable, gold)
         write_page(out, page)
-    except ValueError as error:
+        if args.records:
+            write_runs(args.records, runs)
+    except (ValueError, MonitorError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    lines = []
     for batch_id, run in runs:
         states = ", ".join(f"{r.activity}={r.status}" for r in run.records)
-        print(clean(f"{batch_id}: exit {run.exit_code}: {states}", 400))
-    print(clean(f"wrote {out}", 400))
+        lines.append(clean(f"{batch_id}: exit {run.exit_code}: {states}", 400))
+    show([*lines, clean(f"wrote {out}", 400)])
     return 1 if any(run.failed for _, run in runs) else 0
 
 

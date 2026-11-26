@@ -1,22 +1,26 @@
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 import pytest
+from baseline import full_reload
 from delta.tables import DeltaTable
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from pyspark.errors import PySparkException
-from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame, SparkSession
 
 from flow_tools import SPECS, row_digest
 from ledgerfabric.lakehouse import (
+    BadValueError,
     Drift,
     MergeCounts,
     SchemaDriftError,
     SpecError,
     TableSpec,
     build_gold,
+    cast_strings,
     check_schema,
     diff_schema,
     load_spec,
@@ -85,6 +89,120 @@ def test_merge_rejects_a_malformed_amount(
     with pytest.raises(PySparkException, match=re.escape("CAST_INVALID_INPUT")):
         merge(spark, str(tables), [("a", amount)], 1)
     assert not tables.exists()
+
+
+def test_an_empty_field_replaces_a_good_value_with_null(
+    spark: SparkSession, tmp_path: Path
+):
+    spec = TableSpec("id", {"id": "string", "n": "bigint"})
+    for sequence, row in ((1, {"id": "a", "n": "5"}), (2, {"id": "a"})):
+        frame = rows_to_frame(spark, [row], ["id", "n"])
+        merge_silver(spark, str(tmp_path), "t", spec, frame, sequence)
+    stored = spark.read.format("delta").load(f"{tmp_path}/silver_t").collect()
+    assert [(r["id"], r["n"]) for r in stored] == [("a", None)]
+
+
+def test_a_partial_date_is_read_as_the_first_day(spark: SparkSession):
+    spec = TableSpec("id", {"id": "string", "d": "date"})
+    rows = [
+        {"id": "a", "d": "2025"},
+        {"id": "b", "d": "2025-03"},
+        {"id": "c", "d": "2025-01-01Tjunk"},
+        {"id": "d", "d": "2025-01-01 junk"},
+    ]
+    typed = cast_strings(rows_to_frame(spark, rows, ["id", "d"]), spec)
+    found = sorted((r["id"], r["d"]) for r in typed.collect())
+    assert found == [
+        ("a", date(2025, 1, 1)),
+        ("b", date(2025, 3, 1)),
+        ("c", date(2025, 1, 1)),
+        ("d", date(2025, 1, 1)),
+    ]
+
+
+DATED = TableSpec("id", {"id": "string", "d": "date"})
+
+
+def files(root: Path) -> dict[str, bytes]:
+    return {str(p): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize(
+    "day",
+    [
+        "2025",
+        "2025-03",
+        "2025-01-01Tjunk",
+        "2025-01-01 junk",
+        "2025-01-01\n",
+        "2025-1-01",
+    ],
+)
+def test_merge_refuses_a_date_in_another_form(
+    spark: SparkSession, tmp_path: Path, day: str
+):
+    good = rows_to_frame(spark, [{"id": "a", "d": "2025-01-31"}], ["id", "d"])
+    merge_silver(spark, str(tmp_path), "t", DATED, good, 1)
+    before = files(tmp_path)
+    frame = rows_to_frame(
+        spark, [{"id": "a", "d": "2025-01-31"}, {"id": "b", "d": day}], ["id", "d"]
+    )
+    message = "t: 1 rows: the date d is not in the form YYYY-MM-DD"
+    with pytest.raises(BadValueError, match=f"^{re.escape(message)}$"):
+        merge_silver(spark, str(tmp_path), "t", DATED, frame, 2)
+    assert files(tmp_path) == before
+
+
+def raw(spark: SparkSession, rows: list[tuple[str | None, str]]) -> DataFrame:
+    return spark.createDataFrame(rows, "id string, v string")
+
+
+@pytest.mark.parametrize("key", [None, "", "  ", " b", "b\t", "\u00a0b", "b\n"])
+def test_merge_refuses_a_null_or_blank_key_and_a_replay_changes_nothing(
+    spark: SparkSession, tmp_path: Path, key: str | None
+):
+    tables = tmp_path / "Tables"
+    message = "t: 1 rows: the key id is empty or has white space at an end"
+    with pytest.raises(BadValueError, match=f"^{re.escape(message)}$"):
+        merge_silver(spark, str(tables), "t", SPEC, raw(spark, [(key, "1")]), 1)
+    assert not tables.exists()
+    merge(spark, str(tables), [("a", "1")], 1)
+    before = files(tables)
+    for sequence in (2, 2):
+        rows = [("a", "1"), (key, "5")]
+        with pytest.raises(BadValueError, match=f"^{re.escape(message)}$"):
+            merge_silver(spark, str(tables), "t", SPEC, raw(spark, rows), sequence)
+        assert files(tables) == before
+    assert silver(spark, str(tables)) == {"a": (1, 1)}
+
+
+def test_the_full_reload_refuses_a_blank_key_before_it_writes(
+    spark: SparkSession, tmp_path: Path
+):
+    tables = tmp_path / "Tables"
+    rows = [("a", "1", 1), (" ", "2", 1)]
+    bronze = spark.createDataFrame(rows, "id string, v string, _batch_seq int")
+    bronze.write.format("delta").save(str(tables / "bronze_t"))
+    before = files(tables)
+    message = "t: 1 rows: the key id is empty or has white space at an end"
+    with pytest.raises(BadValueError, match=f"^{re.escape(message)}$"):
+        full_reload(spark, str(tables), {"t": SPEC}, 9)
+    assert files(tables) == before
+
+
+def test_the_full_reload_checks_every_table_before_the_first_write(
+    spark: SparkSession, tmp_path: Path
+):
+    tables = tmp_path / "Tables"
+    columns = "id string, d string, _batch_seq int"
+    for name, day in [("a", "2025-01-31"), ("b", "2025-01-01T")]:
+        bronze = spark.createDataFrame([("k", day, 1)], columns)
+        bronze.write.format("delta").save(str(tables / f"bronze_{name}"))
+    before = files(tables)
+    message = "b: 1 rows: the date d is not in the form YYYY-MM-DD"
+    with pytest.raises(BadValueError, match=f"^{re.escape(message)}$"):
+        full_reload(spark, str(tables), {"a": DATED, "b": DATED}, 9)
+    assert files(tables) == before
 
 
 def test_merge_reports_drift_before_writing(spark: SparkSession, tmp_path: Path):
@@ -382,10 +500,17 @@ def test_gold_open_items_edge_cases(spark: SparkSession, tmp_path: Path):
     rows["ar_invoices"] = [
         {"invoice_id": "A1", "customer_id": "C1", "amount_cents": "100"},
         {"invoice_id": "A2", "customer_id": "C1", "amount_cents": "100"},
+        {"invoice_id": "A3", "customer_id": "C1"},
     ]
     rows["ar_receipts"] = [
         {"receipt_id": "R1", "invoice_id": "A1", "amount_cents": "150"},
         {"receipt_id": "R2", "invoice_id": "NONE", "amount_cents": "40"},
+        {"receipt_id": "R3", "invoice_id": "A2"},
+    ]
+    line = {"period": "2025-01", "account_id": "X", "credit_cents": "0"}
+    rows["journal_lines"] = [
+        {**line, "line_id": "L1", "debit_cents": "5"},
+        {**line, "line_id": "L2"},
     ]
     for name, spec in SPECS.items():
         frame = rows_to_frame(spark, rows[name], list(spec.columns))
@@ -393,3 +518,5 @@ def test_gold_open_items_edge_cases(spark: SparkSession, tmp_path: Path):
     build_gold(spark, tables)
     ar = spark.read.format("delta").load(f"{tables}/gold_ar_open_items").collect()
     assert [(r["invoice_id"], r["open_cents"]) for r in ar] == [("A2", 100)]
+    trial = spark.read.format("delta").load(f"{tables}/gold_trial_balance").collect()
+    assert [(r["debit_cents"], r["balance_cents"]) for r in trial] == [(5, 5)]

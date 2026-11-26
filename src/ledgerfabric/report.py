@@ -25,6 +25,11 @@ STATUS_ROWS = [
     ("Event stream into a Delta table in local Spark", "ran locally"),
     ("Structure check of the Eventhouse, KQL database and queryset", "ran locally"),
     ("DuckDB twin of the queryset numbers", "ran locally"),
+    ("Data quality notebook in local Spark", "ran locally"),
+    ("OPTIMIZE and VACUUM on local Delta tables", "ran locally"),
+    ("T-SQL lint of the row level security SQL", "ran locally"),
+    ("Shape check of the role assignment and data access role files", "ran locally"),
+    ("Summary script over local run records", "ran locally"),
     ("Pipeline on Microsoft Fabric", "not run"),
     ("Notebooks on Microsoft Fabric", "not run"),
     ("Warehouse DDL on a Fabric Warehouse", "not run"),
@@ -32,13 +37,19 @@ STATUS_ROWS = [
     ("DatabaseSchema.kql commands", "not run"),
     ("Queryset KQL queries", "not run"),
     ("Event ingestion into an Eventhouse", "not run"),
-    ("Quality checks", "planned"),
+    ("Row level security on a Fabric Warehouse", "not run"),
+    ("Workspace role assignment requests", "not run"),
+    ("OneLake data access roles request", "not run"),
 ]
 WAREHOUSE_NOTE = (
     "Warehouse step: the local run executes the DuckDB twin of the SELECT "
     "statements inside dw.usp_load_ledger. The procedure itself, its MERGE, "
     "DELETE and INSERT statements and the table DDL have not run on any engine. "
     "The row count of that step is the number of rows the twin selects returned."
+)
+QUALITY_NOTE = (
+    "Quality step: the notebook nb_quality reports no row count, so its row count "
+    "is 0. The step succeeds only when every quality check passes."
 )
 
 TOKENS = """
@@ -304,6 +315,8 @@ def render_page(
     ]
     if any(a["type"] == PROCEDURE_TYPE for a in activities_of(data)):
         sections.append(f"<p>{escape(WAREHOUSE_NOTE)}</p>")
+    if any(a["name"] == "nb_quality" for a in activities_of(data)):
+        sections.append(f"<p>{escape(QUALITY_NOTE)}</p>")
     for batch_id, run in runs:
         outcome = "failed, exit code 1" if run.failed else "succeeded, exit code 0"
         sections.append(run_table(run, f"Batch {batch_id}: {outcome}", show_seconds))

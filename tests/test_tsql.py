@@ -29,7 +29,7 @@ TEMPLATES = sorted(
         *(ROOT / "warehouse_twin").glob("*.sql"),
     ]
 )
-SEPARATORS = [" ", "  ", "\t", "\n", " /* c */ ", " -- c\n", " "]
+SEPARATORS = [" ", "  ", "\t", "\n", " /* c */ ", " -- c\n", "\xa0"]
 TOO_LONG = f"text is over {MAX_CHARS} characters"
 
 
@@ -90,7 +90,7 @@ CASES: list[tuple[str, list[str]]] = [
     ("create   or  alter\n trigger x on y after insert as select 1", ["trigger"]),
     ("ALTER TRIGGER x ON y AFTER INSERT AS SELECT 1", ["trigger"]),
     ("SeT\tRoWcOuNt 1", ["set_rowcount"]),
-    ("SET ROWCOUNT 1", ["set_rowcount"]),
+    ("SET\xa0ROWCOUNT 1", ["set_rowcount"]),
     ("CREATE USER[u]", ["create_user"]),
     ('CREATE USER"u"', ["create_user"]),
     ("CREATE/**/USER u", ["create_user"]),

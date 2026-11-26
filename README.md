@@ -4,11 +4,12 @@ ledgerfabric is planned to be one finance ledger flow on synthetic data, laid ou
 
 Status: early build. Built today:
 
-- Ten items in `workspace/`: a lakehouse, the notebooks `nb_bronze_load`, `nb_silver_merge`, `nb_gold_build` and `nb_stream_events`, the pipeline `pl_ledger_daily`, the Warehouse `wh_ledger`, the Eventhouse `eh_ledger`, the KQL database `kdb_events` and the queryset `qs_events`.
+- Twelve items in `workspace/`: a lakehouse, the notebooks `nb_bronze_load`, `nb_silver_merge`, `nb_gold_build`, `nb_stream_events`, `nb_maintenance` and `nb_quality`, the pipeline `pl_ledger_daily`, the Warehouse `wh_ledger`, the Eventhouse `eh_ledger`, the KQL database `kdb_events` and the queryset `qs_events`.
 - Lakehouse layer: a seeded monthly batch splitter with planted replayed and amended rows (`ledgerfabric.batches`), the silver MERGE with a schema check and the gold tables (`ledgerfabric.lakehouse`), run through the local shim (`ledgerfabric.shim`).
 - Warehouse layer: DDL for 7 tables in the schema `dw`, the load procedure `dw.usp_load_ledger`, a T-SQL lint and parse (`ledgerfabric.tsql`) and a DuckDB twin of the load SELECT statements (`ledgerfabric.twin`, `warehouse_twin/`). See [docs/warehouse.md](docs/warehouse.md).
 - Real time layer: a seeded event generator and a Spark stream with a watermark and an insert-only MERGE (`ledgerfabric.stream`), a KQL database script and queryset (not run) with a structure check (`ledgerfabric.kql`), and a DuckDB twin of the queryset numbers (`kql_twin/`). See [docs/realtime.md](docs/realtime.md).
 - Pipeline: the validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`.
+- Operations: ten data quality checks run by `nb_quality` as a pipeline step (`ledgerfabric.quality`), `OPTIMIZE` and `VACUUM` run by `nb_maintenance` (`ledgerfabric.maintenance`), workspace role assignment and OneLake data access role files for the REST API with a shape check (`ledgerfabric.security`, `security/`), row level security SQL (not run) and a summary script over local run records (`ledgerfabric.monitor`, `scripts/monitor.py`). See [docs/operations.md](docs/operations.md).
 - Checks: the item folder checker (`ledgerfabric.items`), the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture and a benchmark script with a full reload baseline.
 
 Everything else is planned. The planned design is in [docs/spec.md](docs/spec.md).
@@ -18,8 +19,8 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 ## What ran locally
 
 - Nothing has run on Microsoft Fabric.
-- On this Mac (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the four notebooks run through the shim on synthetic data (seed 42, 3 months): row counts and totals of the batch notebooks, and the rows of the stream table, are compared with values read straight from the CSV files.
-- The notebooks have not run on Fabric. The silver, gold and stream notebooks import the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
+- On this Mac (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the notebooks run through the shim. On synthetic data (seed 42, 3 months) row counts and totals of the three batch notebooks, and the rows of the stream table, are compared with values read straight from the CSV files. Each quality check passes on that data and fails on a table broken on purpose (`tests/test_quality.py`), and the maintenance notebook is run on small Delta tables (`tests/test_maintenance.py`).
+- The notebooks have not run on Fabric. The silver, gold, stream, quality and maintenance notebooks import the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
 - The Warehouse files have not run on Fabric or on any T-SQL engine. The tests lint and parse every `.sql` file and run the SELECT statements of the load procedure in DuckDB on the gold tables: the fact results equal gold, and the dimension results equal values derived in Python.
 - No KQL has run on any engine. The tests check the structure of the KQL files and compare the DuckDB twin of the queryset numbers with sums read from the CSV file.
 - The merge against full reload equality check runs in the tests (3 months) and by hand with `python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ.
@@ -35,6 +36,11 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 - Event stream into a Delta table in local Spark: ran locally
 - Structure check of the Eventhouse, KQL database and queryset: ran locally
 - DuckDB twin of the queryset numbers: ran locally
+- Data quality notebook in local Spark: ran locally
+- OPTIMIZE and VACUUM on local Delta tables: ran locally
+- T-SQL lint of the row level security SQL: ran locally
+- Shape check of the role assignment and data access role files: ran locally
+- Summary script over local run records: ran locally
 - Pipeline on Microsoft Fabric: not run
 - Notebooks on Microsoft Fabric: not run
 - Warehouse DDL on a Fabric Warehouse: not run
@@ -42,9 +48,11 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 - DatabaseSchema.kql commands: not run
 - Queryset KQL queries: not run
 - Event ingestion into an Eventhouse: not run
-- Quality checks: planned
+- Row level security on a Fabric Warehouse: not run
+- Workspace role assignment requests: not run
+- OneLake data access roles request: not run
 
-The same table is on the demo pages. The pipeline definition is described in [docs/pipeline.md](docs/pipeline.md), the Warehouse layer in [docs/warehouse.md](docs/warehouse.md) and the real time layer in [docs/realtime.md](docs/realtime.md). The stream is not a step of the pipeline or of `make demo`.
+The same table is on the demo pages. The pipeline definition is described in [docs/pipeline.md](docs/pipeline.md), the Warehouse layer in [docs/warehouse.md](docs/warehouse.md), the real time layer in [docs/realtime.md](docs/realtime.md) and the operations files in [docs/operations.md](docs/operations.md). The stream is not a step of the pipeline or of `make demo`.
 
 ## Check what exists today
 
@@ -58,6 +66,16 @@ The demo pages load nothing from outside and leave out run times, so `make demo`
 JDK 21 must be on the PATH, and the first Spark run downloads the Delta jars from Maven Central. CI runs ruff, mypy, the dash check and the tests on pull requests and on pushes to main.
 
 To check merge against full reload on 12 months of synthetic data: `.venv/bin/python benchmarks/run.py --months 12 --equality-only`. Without `--equality-only` it prints a timing table; one measured run of 12 months is in [docs/benchmark.md](docs/benchmark.md).
+
+To keep the records of a local run and sum them up:
+
+```
+mkdir -p out
+.venv/bin/python scripts/demo.py --stable --out out/page.html --records out/runs.json
+.venv/bin/python scripts/monitor.py out/runs.json
+```
+
+The first script refuses a records file that exists, and one name for both the page and the records. Error messages in a records file may hold local paths or data values, so do not commit or share the file without reading it. The second exits with 0 when no step failed, 1 when a step failed and 2 when the file cannot be used.
 
 To check the item folders by hand: `.venv/bin/python -c "from pathlib import Path; from ledgerfabric.items import check_workspace; print(check_workspace(Path('workspace')))"` prints `[]`.
 
@@ -74,12 +92,13 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The open item facts `fct_ap_open` and `fct_ar_open` are reloaded in full, not by period, because they have no period column.
 - The bronze file hash and period scoped gold from the spec are not built.
 - Ties: the row hash breaks ties only inside one batch (the higher hash is kept). Across batches a higher sequence number with different content always wins, whatever the hash. Two loads with the same sequence number and different content keep the row loaded first. The baseline breaks ties inside a batch the same way.
-- Values are checked only by their types. An amount such as `12.5` or `12.5x` makes the cast fail and the batch is not written, so no null amount reaches silver or the trial balance. Dates are checked in the batch splitter, not in later layers.
+- In silver, values are checked by their types, and the key and the dates also by their form. An amount such as `12.5` or `12.5x` makes the cast fail and the merge of that table writes nothing (`tests/test_lakehouse.py::test_merge_rejects_a_malformed_amount`). An empty field is read as null and the merge stores it, also over a good value (`tests/test_lakehouse.py::test_an_empty_field_replaces_a_good_value_with_null`); the quality step counts a null in a date or amount column (`tests/test_quality.py`). `merge_silver` and the full reload baseline refuse a date that is not in the form `YYYY-MM-DD`, and a key that is null, empty or has white space at an end, before they write (`tests/test_lakehouse.py::test_merge_refuses_a_date_in_another_form`, `tests/test_lakehouse.py::test_merge_refuses_a_null_or_blank_key_and_a_replay_changes_nothing`, `tests/test_lakehouse.py::test_the_full_reload_refuses_a_blank_key_before_it_writes`, `tests/test_lakehouse.py::test_the_full_reload_checks_every_table_before_the_first_write`). `cast_strings` alone does not check the form: Spark reads `2025` as `2025-01-01` and drops trailing text such as `T` or a space and a word after the day (`tests/test_lakehouse.py::test_a_partial_date_is_read_as_the_first_day`). In gold, a null amount is left out of the sums, so a null payment counts as nothing paid, and an invoice with a null amount is not an open item (`tests/test_lakehouse.py::test_gold_open_items_edge_cases`). The batch file rules of the bronze load are in [docs/shim.md](docs/shim.md).
 - Open items: an invoice paid for more than its amount is dropped from the open items list, and a payment or receipt whose invoice id matches no invoice is ignored.
 - The order test loads all 6 orders of 3 batches, not larger sets.
 - The equality check compares the final state only, not the state after each batch.
 - The stream drops late events without keeping a copy, and which ones are dropped depends on how events are grouped into files. See [docs/realtime.md](docs/realtime.md) and [docs/adr/0010-streaming-in-spark.md](docs/adr/0010-streaming-in-spark.md).
 - The KQL check is not a parser: query operators, query column names and column types of the update policy function are not checked, and some valid forms are refused. The queryset file name and data source shape differ between Microsoft Learn pages, see [docs/realtime.md](docs/realtime.md) and [docs/adr/0009-kql-structure-check.md](docs/adr/0009-kql-structure-check.md).
+- The quality checks, the retention rule of the maintenance step and the row level security SQL have limits, see [docs/operations.md](docs/operations.md).
 - All data is synthetic. See [DATA.md](DATA.md).
 
 Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.
