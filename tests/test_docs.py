@@ -1,3 +1,4 @@
+import csv
 import inspect
 import re
 import subprocess
@@ -15,7 +16,7 @@ from ledgerfabric.local import TWIN_NOTE
 from ledgerfabric.maintenance import IGNORE_OPTION, MAX_RETAIN_HOURS, MIN_RETAIN_HOURS
 from ledgerfabric.monitor import MAX_LINE
 from ledgerfabric.pipeline import MAX_BYTES
-from ledgerfabric.quality import CHECK_NAMES, NEEDED_NAMES
+from ledgerfabric.quality import CHECK_NAMES, NEEDED_NAMES, TABLES
 from ledgerfabric.report import DISCLAIMER
 from ledgerfabric.security import (
     MAX_ASSIGNMENTS,
@@ -25,7 +26,7 @@ from ledgerfabric.security import (
     PRINCIPAL_TYPES,
     WORKSPACE_ROLES,
 )
-from ledgerfabric.session import SKIP_OPTIONS
+from ledgerfabric.session import ANSI_OPTION, SKIP_OPTIONS
 from ledgerfabric.stream import (
     DELAY_SECONDS,
     MAX_DELAY_SECONDS,
@@ -235,7 +236,7 @@ def test_operations_page_lists_the_checks_and_limits_of_the_code() -> None:
     assert len(CHECK_NAMES) == 10
     for name in NEEDED_NAMES:
         assert f"`{name}`" in page
-    for option in SKIP_OPTIONS:
+    for option in [*SKIP_OPTIONS, ANSI_OPTION]:
         assert f"`{option}`" in page
     assert f"from {MIN_RETAIN_HOURS} to {MAX_RETAIN_HOURS}, default" in page
     assert f"Fewer than {MIN_RETAIN_HOURS} is refused" in page
@@ -273,6 +274,28 @@ def test_the_hidden_character_rule_finds_a_sample(code: int) -> None:
     assert hidden(f"a{chr(code)}b") == [f"U+{code:04X}"]
 
 
+BINARY = (".png",)
+
+
+def text_of(path: Path) -> str:
+    if path.suffix in BINARY:
+        return ""
+    return path.read_bytes().decode("utf-8")
+
+
+def test_only_png_files_are_left_out_of_the_hidden_character_scan(
+    tmp_path: Path,
+) -> None:
+    data = b"\x89PNG\r\n\x1a\n\x00\xff"
+    (tmp_path / "shot.png").write_bytes(data)
+    (tmp_path / "other.bin").write_bytes(data)
+    (tmp_path / "page.md").write_bytes(b"a\x00b")
+    assert text_of(tmp_path / "shot.png") == ""
+    assert hidden(text_of(tmp_path / "page.md")) == ["U+0000"]
+    with pytest.raises(UnicodeDecodeError):
+        text_of(tmp_path / "other.bin")
+
+
 def test_no_tracked_file_holds_a_hidden_character() -> None:
     listed = subprocess.run(
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
@@ -285,8 +308,18 @@ def test_no_tracked_file_holds_a_hidden_character() -> None:
     assert "README.md" in names
     for name in names:
         assert not hidden(name), ascii(name)
-        text = (ROOT / name).read_bytes().decode("utf-8")
+        text = text_of(ROOT / name)
         assert not hidden(text), (name, hidden(text)[:5])
+
+
+def test_the_batch_file_rules_state_the_numbers_of_the_code() -> None:
+    page = read("docs/shim.md")
+    assert f"default limit of {csv.field_size_limit()} characters" in page
+    assert "reads the five files of a batch" in page
+    notebook = read("workspace/nb_bronze_load.Notebook/notebook-content.py")
+    names = notebook.split("\nnames = [", 1)[1].split("]", 1)[0]
+    assert sorted(re.findall(r'"(\w+)"', names)) == list(TABLES)
+    assert len(TABLES) == 5
 
 
 def test_the_readme_record_commands_name_real_options() -> None:

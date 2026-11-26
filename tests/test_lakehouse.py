@@ -1,5 +1,6 @@
 import json
 import re
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from ledgerfabric.lakehouse import (
     SpecError,
     TableSpec,
     build_gold,
+    cast_strings,
     check_schema,
     diff_schema,
     load_spec,
@@ -85,6 +87,25 @@ def test_merge_rejects_a_malformed_amount(
     with pytest.raises(PySparkException, match=re.escape("CAST_INVALID_INPUT")):
         merge(spark, str(tables), [("a", amount)], 1)
     assert not tables.exists()
+
+
+def test_an_empty_field_replaces_a_good_value_with_null(
+    spark: SparkSession, tmp_path: Path
+):
+    spec = TableSpec("id", {"id": "string", "n": "bigint"})
+    for sequence, row in ((1, {"id": "a", "n": "5"}), (2, {"id": "a"})):
+        frame = rows_to_frame(spark, [row], ["id", "n"])
+        merge_silver(spark, str(tmp_path), "t", spec, frame, sequence)
+    stored = spark.read.format("delta").load(f"{tmp_path}/silver_t").collect()
+    assert [(r["id"], r["n"]) for r in stored] == [("a", None)]
+
+
+def test_a_partial_date_is_read_as_the_first_day(spark: SparkSession):
+    spec = TableSpec("id", {"id": "string", "d": "date"})
+    rows = [{"id": "a", "d": "2025"}, {"id": "b", "d": "2025-03"}]
+    typed = cast_strings(rows_to_frame(spark, rows, ["id", "d"]), spec)
+    found = sorted((r["id"], r["d"]) for r in typed.collect())
+    assert found == [("a", date(2025, 1, 1)), ("b", date(2025, 3, 1))]
 
 
 def test_merge_reports_drift_before_writing(spark: SparkSession, tmp_path: Path):

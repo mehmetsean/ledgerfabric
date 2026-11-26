@@ -12,3 +12,5 @@
 - Real time layer: event generator, Spark stream with a watermark and an insert-only MERGE, stream notebook, Eventhouse, KQL database and queryset items (KQL not run), KQL structure check and DuckDB twin of the queryset numbers.
 - Operations: data quality notebook as a pipeline step, table maintenance notebook (`OPTIMIZE`, `VACUUM`), role assignment and data access role files with a shape check, row level security SQL (not run) and a summary script over local run records.
 - The write steps and the quality step refuse a session that skips missing or corrupt files.
+- The bronze load checks all batch files before the first write and reads doubled quotes and line feeds inside values; the batch splitter refuses broken quotes and a repeated column name.
+- The silver merge, the gold build and the full reload baseline refuse a session without ANSI mode.

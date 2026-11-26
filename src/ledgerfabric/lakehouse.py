@@ -1,4 +1,7 @@
+import csv
+import io
 import json
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -9,12 +12,18 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
 from ledgerfabric.items import no_duplicates
-from ledgerfabric.session import refuse_skipping
+from ledgerfabric.pipeline import clean
+from ledgerfabric.session import refuse_lax_casts, refuse_skipping
 
 ROW_HASH = "_row_hash"
 BATCH_SEQ = "_batch_seq"
 SEPARATOR = "\x1f"
 NULL_MARK = "\x00"
+OTHER_VALUES = (
+    "Spark reads other values than the file holds, check quotes and line ends"
+)
+
+Values = tuple[str | None, ...]
 
 
 class SpecError(Exception):
@@ -22,6 +31,10 @@ class SpecError(Exception):
 
 
 class SchemaDriftError(Exception):
+    pass
+
+
+class BatchFileError(Exception):
     pass
 
 
@@ -107,7 +120,67 @@ def rows_to_frame(
     )
 
 
+def csv_frame(spark: SparkSession, source: str) -> DataFrame:
+    reader = spark.read.option("header", True).option("inferSchema", False)
+    reader = reader.option("quote", '"').option("escape", '"')
+    reader = reader.option("multiLine", True).option("mode", "FAILFAST")
+    return reader.csv(source)
+
+
+def check_header(header: list[str], columns: list[str]) -> None:
+    if len(set(header)) != len(header):
+        raise BatchFileError("the header names a column twice")
+    missing = ", ".join(sorted(set(columns) - set(header)))
+    unexpected = ", ".join(sorted(set(header) - set(columns)))
+    if missing or unexpected:
+        raise BatchFileError(
+            "columns differ from the table spec, "
+            f"missing: {clean(missing or 'none')}, "
+            f"unexpected: {clean(unexpected or 'none')}"
+        )
+
+
+def parse_csv(raw: bytes, columns: list[str]) -> tuple[list[str], list[Values]]:
+    try:
+        text = raw.decode("utf-8-sig")
+        reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+        header = next(reader, [])
+        check_header(header, columns)
+        rows = []
+        for row in reader:
+            if not row:
+                continue
+            if len(row) != len(header):
+                raise BatchFileError(
+                    f"line {reader.line_num} has {len(row)} fields, "
+                    f"the header has {len(header)}"
+                )
+            rows.append(tuple(value or None for value in row))
+    except UnicodeDecodeError as error:
+        raise BatchFileError(f"is not valid UTF-8: {error}") from error
+    except csv.Error as error:
+        raise BatchFileError(f"is not valid csv: {error}") from error
+    return header, rows
+
+
+def read_batch_file(spark: SparkSession, source: str, columns: list[str]) -> DataFrame:
+    label = clean("/".join(source.split("/")[-2:]))
+    found = spark.read.format("binaryFile").load(source).select("content").collect()
+    if len(found) != 1:
+        raise BatchFileError(f"{label}: is not one file with content")
+    try:
+        header, rows = parse_csv(bytes(found[0][0]), columns)
+    except BatchFileError as error:
+        raise BatchFileError(f"{label}: {error}") from error
+    frame = csv_frame(spark, source)
+    same = frame.columns == header
+    if not same or Counter(map(tuple, frame.collect())) != Counter(rows):
+        raise BatchFileError(f"{label}: {OTHER_VALUES}")
+    return frame
+
+
 def cast_strings(frame: DataFrame, spec: TableSpec) -> DataFrame:
+    refuse_lax_casts(frame.sparkSession)
     for name, dtype in frame.dtypes:
         wanted = spec.columns.get(name)
         if dtype == "string" and wanted and wanted != "string":
@@ -137,6 +210,7 @@ def merge_silver(
     sequence: int,
 ) -> MergeCounts:
     refuse_skipping(spark)
+    refuse_lax_casts(spark)
     typed = cast_strings(batch, spec)
     drift = check_schema(typed, spec.columns)
     if drift:
@@ -176,6 +250,7 @@ def save_gold(frame: DataFrame, tables: str, name: str) -> int:
 
 def build_gold(spark: SparkSession, tables: str) -> dict[str, int]:
     refuse_skipping(spark)
+    refuse_lax_casts(spark)
 
     def silver(name: str) -> DataFrame:
         return spark.read.format("delta").load(f"{tables}/silver_{name}")

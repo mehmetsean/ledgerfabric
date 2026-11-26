@@ -44,8 +44,10 @@ def read_csv(path: Path, table: str) -> tuple[list[str], list[Row]]:
     rows: list[Row] = []
     try:
         with path.open(encoding="utf-8-sig", newline="") as handle:
-            reader = csv.DictReader(handle)
+            reader = csv.DictReader(handle, strict=True)
             columns = list(reader.fieldnames or [])
+            if len(set(columns)) != len(columns):
+                raise BatchError(f"{path.name} names a column twice")
             for needed in [KEYS[table], TABLE_DATES[table], *REQUIRED.get(table, [])]:
                 if needed not in columns:
                     raise BatchError(f"{path.name} has no column {needed}")
