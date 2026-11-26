@@ -398,6 +398,18 @@ def test_the_stream_and_the_twin_refuse_links(
         run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
 
 
+def add_event(path: Path, event: dict[str, Any]) -> None:
+    path.write_text(json.dumps(event) + "\n", encoding="utf-8")
+
+
+def test_the_stream_follows_a_linked_events_folder(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A]], tmp_path / "real")
+    (tmp_path / "events").symlink_to(tmp_path / "real")
+    assert run(spark, tmp_path) == 1
+
+
 class RemoteUri:
     def getScheme(self) -> str:
         return "abfss"
@@ -457,7 +469,7 @@ def test_an_empty_checkpoint_path_is_refused(
 
 
 def test_a_missing_table_with_a_used_checkpoint_is_refused(
-    spark: SparkSession, tmp_path: Path
+    spark: SparkSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     write_event_files([[A]], tmp_path / "events")
     assert run(spark, tmp_path) == 1
@@ -468,6 +480,11 @@ def test_a_missing_table_with_a_used_checkpoint_is_refused(
         run(spark, tmp_path)
     assert not (tmp_path / "table").exists()
     assert run(spark, tmp_path, "check2") == 2
+    (tmp_path / "table").rename(tmp_path / "second")
+    add_event(tmp_path / "events" / "c.json", C)
+    monkeypatch.setattr(stream, "has_batches", lambda *_: False)
+    assert run(spark, tmp_path, "check2") == 1
+    assert stored(spark, tmp_path / "table") == [("c", 700, 0)]
 
 
 def test_a_checkpoint_used_with_another_folder_or_table_is_not_checked(
