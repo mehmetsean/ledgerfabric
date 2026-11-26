@@ -901,7 +901,7 @@ def test_the_twin_refuses_links_and_folders(tmp_path: Path) -> None:
     (tmp_path / "link").symlink_to(tmp_path / "events")
     twin_refuses(tmp_path / "link", "the event folder is a link")
     (tmp_path / "events" / "b.json").symlink_to(tmp_path / "events")
-    twin_refuses(tmp_path / "events", "b.json is not a regular file")
+    twin_refuses(tmp_path / "events", "the events folder holds a link b.json")
     twin_refuses(tmp_path / "none", "cannot list the event folder")
 
 

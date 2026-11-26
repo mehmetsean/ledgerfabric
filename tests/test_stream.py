@@ -347,6 +347,7 @@ OTHER_ENTRIES = {
     "key-folder": ("k=v", True, SUBFOLDER + "k=v"),
     "json-folder": ("x.json", True, SUBFOLDER + "x.json"),
     "meta-folder": ("_spark_metadata", True, SUBFOLDER + "_spark_metadata"),
+    "colon": ("a:b.json", False, "unexpected event file a:b.json"),
 }
 
 
@@ -382,6 +383,133 @@ def test_names_that_start_with_a_dot_are_skipped_by_both(
     assert run(spark, tmp_path) == 1
     numbers = run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
     assert numbers["events_received"] == [(1,)]
+
+
+@pytest.mark.parametrize("target", ["missing.json", "events_0000.json"])
+def test_the_stream_and_the_twin_refuse_links(
+    spark: SparkSession, tmp_path: Path, target: str
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    (tmp_path / "events" / "z.json").symlink_to(tmp_path / "events" / target)
+    message = "the events folder holds a link z.json"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        run(spark, tmp_path)
+    with pytest.raises(TsqlError, match=re.escape(message)):
+        run_kql_twin(tmp_path / "events", ROOT / "kql_twin")
+
+
+class RemoteUri:
+    def getScheme(self) -> str:
+        return "abfss"
+
+
+class RemotePath:
+    def toUri(self) -> RemoteUri:
+        return RemoteUri()
+
+
+def test_links_are_not_looked_for_on_a_remote_file_system() -> None:
+    assert stream.local_links(RemotePath()) == []
+
+
+@pytest.mark.parametrize("folder", ["_spark_metadata/events", "p/_spark_metadata"])
+def test_a_spark_metadata_folder_in_the_events_path_is_refused(
+    spark: SparkSession, tmp_path: Path, folder: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_event_files([[A]], tmp_path / folder)
+    message = "the events path must not hold a folder _spark_metadata"
+    table, check = str(tmp_path / "table"), str(tmp_path / "check")
+    with pytest.raises(StreamError, match=re.escape(message)):
+        run_stream(spark, str(tmp_path / folder), table, check)
+    with pytest.raises(TsqlError, match=re.escape(message)):
+        run_kql_twin(tmp_path / folder, ROOT / "kql_twin")
+    monkeypatch.setattr(stream, "METADATA", "off")
+    assert run_stream(spark, str(tmp_path / folder), table, check) == 0
+
+
+@pytest.mark.parametrize("folder", ["_x/events", ".x/events", "k=v/events", "a:b/e"])
+def test_other_special_parent_folders_are_read(
+    spark: SparkSession, tmp_path: Path, folder: str
+) -> None:
+    write_event_files([[A]], tmp_path / folder)
+    table, check = str(tmp_path / "table"), str(tmp_path / "check")
+    assert run_stream(spark, str(tmp_path / folder), table, check) == 1
+    numbers = run_kql_twin(tmp_path / folder, ROOT / "kql_twin")
+    assert numbers["events_received"] == [(1,)]
+
+
+@pytest.mark.parametrize("path", ["", "a:b"])
+def test_an_events_path_hadoop_cannot_read_is_refused(
+    spark: SparkSession, tmp_path: Path, path: str
+) -> None:
+    message = "cannot list the events folder"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        run_stream(spark, path, str(tmp_path / "table"), str(tmp_path / "check"))
+
+
+def test_an_empty_checkpoint_path_is_refused(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    message = "cannot read the checkpoint folder"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        run_stream(spark, str(tmp_path / "events"), str(tmp_path / "table"), "")
+
+
+def test_a_missing_table_with_a_used_checkpoint_is_refused(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    assert run(spark, tmp_path) == 1
+    (tmp_path / "table").rename(tmp_path / "kept")
+    add_entry(tmp_path / "events", "b.json", False)
+    message = "the table is missing but the checkpoint has finished batches"
+    with pytest.raises(StreamError, match=re.escape(message)):
+        run(spark, tmp_path)
+    assert not (tmp_path / "table").exists()
+    assert run(spark, tmp_path, "check2") == 2
+
+
+def test_a_checkpoint_used_with_another_folder_or_table_is_not_checked(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A]], tmp_path / "events")
+    assert run(spark, tmp_path) == 1
+    write_event_files([[C]], tmp_path / "other")
+    table, check = str(tmp_path / "table"), str(tmp_path / "check")
+    assert run_stream(spark, str(tmp_path / "other"), table, check, 10) == 2
+    write_event_files([[E]], tmp_path / "third")
+    third, table2 = str(tmp_path / "third"), str(tmp_path / "t2")
+    assert run_stream(spark, third, table2, str(tmp_path / "c2"), 10) == 1
+    assert run_stream(spark, third, table2, check, 10) == 1
+    assert stored(spark, tmp_path / "t2") == [("e", 0, 700)]
+
+
+def test_a_failed_file_fixed_in_place_is_read_on_the_next_run(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A], [B]], tmp_path / "events")
+    path = tmp_path / "events" / "events_0001.json"
+    path.write_text(json.dumps(B) + "\n{oops\n", encoding="utf-8")
+    with pytest.raises(StreamingQueryException, match=re.escape(NOT_JSON)):
+        run(spark, tmp_path)
+    path.write_text(json.dumps(B) + "\n", encoding="utf-8")
+    assert run(spark, tmp_path) == 2
+
+
+def test_a_failed_file_moved_away_is_skipped_by_the_next_run(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    write_event_files([[A], [B]], tmp_path / "events")
+    path = tmp_path / "events" / "events_0001.json"
+    path.write_text(json.dumps(B) + "\n{oops\n", encoding="utf-8")
+    with pytest.raises(StreamingQueryException, match=re.escape(NOT_JSON)):
+        run(spark, tmp_path)
+    path.rename(tmp_path / "held.json")
+    assert run(spark, tmp_path) == 1
+    path.write_text(json.dumps(B) + "\n", encoding="utf-8")
+    assert run(spark, tmp_path) == 1
+    assert run(spark, tmp_path, "check2") == 2
 
 
 def test_a_subfolder_added_before_a_later_run_is_refused(
@@ -698,6 +826,21 @@ GOOD = "L1,J1,1,2025-01-05,2025-01,1000,5,0,m,manual"
             GOOD.replace(",5,", f",{'9' * 19},"),
             "L1: debit_cents is not a whole number",
         ),
+        (
+            HEADER,
+            GOOD.replace("2025-01-05", "2025-02-30"),
+            "journal_lines.csv line 2 has an invalid date",
+        ),
+        (
+            HEADER,
+            GOOD.replace("2025-01-05", "1970-01-01"),
+            "L1: posting_date must be after 1970-01-01",
+        ),
+        (
+            HEADER,
+            GOOD.replace("2025-01-05", "1969-12-31"),
+            "L1: posting_date must be after 1970-01-01",
+        ),
     ],
 )
 def test_bad_journal_lines_are_refused(
@@ -713,6 +856,20 @@ def test_a_loader_error_is_a_stream_error(tmp_path: Path) -> None:
     message = "cannot read journal_lines.csv: No such file or directory"
     with pytest.raises(StreamError, match=re.escape(message)):
         load_events(tmp_path / "journal_lines.csv", 1)
+
+
+def test_the_first_posting_day_after_1970_and_the_last_day_load(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "journal_lines.csv"
+    rows = [GOOD.replace("2025-01-05", day) for day in ("1970-01-02", "9999-12-31")]
+    rows[1] = rows[1].replace("L1,", "L2,")
+    path.write_text("\n".join([HEADER, *rows]) + "\n", encoding="utf-8")
+    times = [stream.parse_time(e["event_time"]) for e in load_events(path, 1)]
+    assert [moment.date().isoformat() for moment in times] == [
+        "1970-01-02",
+        "9999-12-31",
+    ]
 
 
 def test_the_line_number_must_fit_an_int(tmp_path: Path) -> None:

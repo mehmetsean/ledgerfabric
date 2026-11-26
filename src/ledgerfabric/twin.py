@@ -7,7 +7,13 @@ import duckdb
 from pyspark.sql import SparkSession
 
 from ledgerfabric.pipeline import PipelineError, clean, read_file
-from ledgerfabric.stream import StreamError, keep_entry, parse_event
+from ledgerfabric.stream import (
+    METADATA,
+    METADATA_PATH,
+    StreamError,
+    keep_entry,
+    parse_event,
+)
 from ledgerfabric.tsql import TsqlError, to_duckdb
 
 GOLD = ["gold_trial_balance", "gold_ar_open_items", "gold_ap_open_items"]
@@ -105,10 +111,12 @@ def event_row(line: str, label: str) -> tuple[Any, ...]:
 def event_rows(folder: Path) -> list[tuple[Any, ...]]:
     if folder.is_symlink():
         raise TsqlError("the event folder is a link")
+    if METADATA in folder.absolute().parts:
+        raise TsqlError(METADATA_PATH)
     try:
         with os.scandir(folder) as found:
             entries = [
-                (e.name, e.is_dir(follow_symlinks=False))
+                (e.name, e.is_dir(follow_symlinks=False), e.is_symlink())
                 for e in islice(found, MAX_EVENT_FILES + 1)
             ]
     except OSError as error:
@@ -116,7 +124,7 @@ def event_rows(folder: Path) -> list[tuple[Any, ...]]:
     if len(entries) > MAX_EVENT_FILES:
         raise TsqlError(f"the event folder has over {MAX_EVENT_FILES} entries")
     try:
-        names = sorted(name for name, sub in entries if keep_entry(name, sub))
+        names = sorted(n for n, sub, link in entries if keep_entry(n, sub, link))
     except StreamError as error:
         raise TsqlError(str(error)) from error
     if not names:

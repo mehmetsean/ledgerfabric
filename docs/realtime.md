@@ -16,7 +16,7 @@ Run the checks of this page: `.venv/bin/pytest tests/test_stream.py tests/test_k
 
 ## Events
 
-`load_events` reads the synthbiz file `journal_lines.csv` and makes one event per line, keyed by `line_id`. The file has a posting date and no time, so a seeded random time of that day is added. `plan_arrivals` then puts the events into at most 10 files:
+`load_events` reads the synthbiz file `journal_lines.csv` and makes one event per line, keyed by `line_id`. The file has a posting date and no time, so a seeded random time of that day is added. A posting date on or before `1970-01-01` is refused (`tests/test_stream.py::test_bad_journal_lines_are_refused`). `plan_arrivals` then puts the events into at most 10 files:
 
 - Order: each arrival is shifted by at most half the delay, so these events are out of order inside the watermark.
 - Duplicates: up to 20 events arrive twice.
@@ -48,8 +48,16 @@ Folder rules, used by the stream and the DuckDB twin (`tests/test_stream.py::tes
 
 - A file or folder whose name starts with `.` is skipped (`tests/test_stream.py::test_names_that_start_with_a_dot_are_skipped_by_both`).
 - Any other folder inside the events folder is refused, also one that appears before a later run (`tests/test_stream.py::test_a_subfolder_added_before_a_later_run_is_refused`).
-- Any other file must have a name that ends with `.json` and does not start with `_`. So names such as `a.JSON`, `a.json.gz`, `a.json._COPYING_`, `_x.json`, `_k=v.json` and `_SUCCESS` are refused.
-- `run_stream` refuses a missing events folder and an events path that is a file (`tests/test_stream.py::test_a_missing_folder_or_a_file_path_is_refused`).
+- Any other link is refused, also a broken one (`tests/test_stream.py::test_the_stream_and_the_twin_refuse_links`). `run_stream` looks for links only when the events folder is on the local disk (`tests/test_stream.py::test_links_are_not_looked_for_on_a_remote_file_system`).
+- Any other file must have a name that ends with `.json`, does not start with `_` and holds no `:`. So names such as `a.JSON`, `a.json.gz`, `a.json._COPYING_`, `_x.json`, `_k=v.json`, `_SUCCESS` and `a:b.json` are refused.
+- An events path with a folder named `_spark_metadata` anywhere in it is refused, because Spark reads no file under such a folder and gives no error. The same test turns the check off and gets no rows (`tests/test_stream.py::test_a_spark_metadata_folder_in_the_events_path_is_refused`). Parent folders whose names start with `_` or `.`, hold `=` or hold `:` are read (`tests/test_stream.py::test_other_special_parent_folders_are_read`).
+- `run_stream` refuses a missing events folder and an events path that is a file (`tests/test_stream.py::test_a_missing_folder_or_a_file_path_is_refused`), and an events path that Hadoop cannot read as a path, such as an empty text or `a:b` (`tests/test_stream.py::test_an_events_path_hadoop_cannot_read_is_refused`).
+
+Checkpoint and table:
+
+- If the checkpoint has finished batches and the table is missing, `run_stream` refuses to run, because the next run would store only the new files (`tests/test_stream.py::test_a_missing_table_with_a_used_checkpoint_is_refused`). Use a new checkpoint to load all files again.
+- A checkpoint is meant for one events path and one table. Using it with another events path or another existing table is not checked: Spark then reads only the files that the checkpoint has not seen, so the other table does not get the rows of earlier runs (`tests/test_stream.py::test_a_checkpoint_used_with_another_folder_or_table_is_not_checked`).
+- After a run stops on a bad line, fix the file in place under the same name: the next run reads it again (`tests/test_stream.py::test_a_failed_file_fixed_in_place_is_read_on_the_next_run`). A file that is moved away or deleted before the next run is skipped by that run without an error, and putting it back later does not bring its rows. Only a replay with a new checkpoint reads it again (`tests/test_stream.py::test_a_failed_file_moved_away_is_skipped_by_the_next_run`).
 
 Line rules, used by the stream and the DuckDB twin (`tests/test_stream.py::test_the_twin_and_the_line_reader_refuse_the_same_lines`):
 
@@ -69,7 +77,7 @@ Limits:
 - A line that breaks a line rule surfaces as the Spark error `StreamingQueryException`. Spark and Delta errors are not wrapped.
 - `run_stream` checks the folder once, before the query starts. A file or folder added while it runs is not checked by the folder rules.
 - A file that changes after a run read it is not read again by a later run with the same checkpoint (`tests/test_stream.py::test_a_file_changed_after_a_run_is_not_read_again`). The Spark guide asks for files to be placed whole, for example by a move.
-- The twin refuses links. `run_stream` has no check for links. `run_stream` has no cap on the size of a file or a line.
+- `run_stream` has no cap on the size of a file or a line, and on a remote file system it does not look for links.
 - Each line is checked in a Python function, so the Spark workers need the `ledgerfabric` package.
 - The file order uses file times. Whether files in OneLake keep a useful order is not checked.
 - Speed and state size are not measured.
@@ -137,7 +145,7 @@ Other limits: the link check and the file read are separate steps, so a link swa
 
 ## DuckDB twin
 
-`ledgerfabric.twin.run_kql_twin` reads the `.json` files of one folder in Python, applies the folder rules and the line rules above, refuses a link, reads at most 1000 entries and 5000000 bytes (rows are inserted one by one, and `tests/test_kql.py::test_the_twin_runs_a_folder_at_the_byte_cap_in_seconds` runs a folder at the byte cap in under 60 seconds), loads the rows into DuckDB, builds `ledger_lines_latest` as one row per `line_id`, and runs the three files in `kql_twin/`. It gives expected numbers for the queryset. It does not run or translate KQL, and it does not mirror the update policy. The queries are written by hand: only the tab titles are tied to the file names. `tests/test_kql.py::test_the_twin_numbers_equal_sums_from_the_csv` compares the numbers with sums read from the CSV file.
+`ledgerfabric.twin.run_kql_twin` reads the `.json` files of one folder in Python, applies the folder rules and the line rules above, reads at most 1000 entries and 5000000 bytes (rows are inserted one by one, and `tests/test_kql.py::test_the_twin_runs_a_folder_at_the_byte_cap_in_seconds` runs a folder at the byte cap in under 60 seconds), loads the rows into DuckDB, builds `ledger_lines_latest` as one row per `line_id`, and runs the three files in `kql_twin/`. It gives expected numbers for the queryset. It does not run or translate KQL, and it does not mirror the update policy. The queries are written by hand: only the tab titles are tied to the file names. `tests/test_kql.py::test_the_twin_numbers_equal_sums_from_the_csv` compares the numbers with sums read from the CSV file.
 
 ## Not run
 

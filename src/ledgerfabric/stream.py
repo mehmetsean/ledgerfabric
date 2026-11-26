@@ -10,6 +10,7 @@ from typing import Any
 
 from delta.tables import DeltaTable
 from py4j.protocol import Py4JError
+from pyspark.errors import PySparkException
 from pyspark.sql import DataFrame, SparkSession
 from pyspark.sql import functions as F
 
@@ -41,6 +42,10 @@ PATTERN = re.compile(r"[*?\[\]{}\\]")
 TIMEOUT_SECONDS = 600
 FIRST_MTIME = 1_700_000_000
 MAX_FILE_AGE = "1000000d"
+METADATA = "_spark_metadata"
+METADATA_PATH = f"the events path must not hold a folder {METADATA}"
+OLD_DAY = "posting_date must be after 1970-01-01"
+NO_TABLE = "the table is missing but the checkpoint has finished batches"
 
 Event = dict[str, Any]
 
@@ -84,6 +89,8 @@ def load_events(path: Path, seed: int) -> list[Event]:
         if event["line_no"] > MAX_LINE_NO:
             raise StreamError(f"{clean(row['line_id'])}: line_no is too large")
         day = datetime.fromisoformat(row["posting_date"])
+        if day <= datetime(1970, 1, 1):
+            raise StreamError(f"{clean(row['line_id'])}: {OLD_DAY}")
         moment = day + timedelta(seconds=rng.randrange(86_400))
         event["event_time"] = f"{moment.isoformat()}Z"
         events.append(event)
@@ -254,32 +261,66 @@ def parse_lines(frame: DataFrame) -> DataFrame:
     return frame.select(row).where("row IS NOT NULL").select("row.*")
 
 
-def keep_entry(name: str, folder: bool) -> bool:
+def keep_entry(name: str, folder: bool, link: bool = False) -> bool:
     if name.startswith("."):
         return False
     label = clean(name)
+    if link:
+        raise StreamError(f"the events folder holds a link {label}")
     if folder:
         raise StreamError(f"the events folder holds a subfolder {label}")
-    if name.startswith("_") or not name.endswith(".json"):
+    if name.startswith("_") or ":" in name or not name.endswith(".json"):
         raise StreamError(f"unexpected event file {label}")
     return True
 
 
-def check_folder(spark: SparkSession, events: str) -> None:
+def local_links(path: Any) -> list[str]:
+    if path.toUri().getScheme() != "file":
+        return []
+    with os.scandir(path.toUri().getPath()) as found:
+        return [entry.name for entry in found if entry.is_symlink()]
+
+
+def hadoop_path(spark: SparkSession, text: str) -> tuple[Any, Any]:
     jvm: Any = spark.sparkContext._jvm
     conf = spark._jsparkSession.sessionState().newHadoopConf()
+    path = jvm.org.apache.hadoop.fs.Path(text)
+    system = path.getFileSystem(conf)
+    return system, system.makeQualified(path)
+
+
+def check_folder(spark: SparkSession, events: str) -> None:
     try:
-        path = jvm.org.apache.hadoop.fs.Path(events)
-        system = path.getFileSystem(conf)
+        system, path = hadoop_path(spark, events)
+        here = path
+        while here is not None:
+            if here.getName() == METADATA:
+                raise StreamError(METADATA_PATH)
+            here = here.getParent()
         if not system.getFileStatus(path).isDirectory():
             raise StreamError("the events path is not a folder")
         entries = [
             (e.getPath().getName(), e.isDirectory()) for e in system.listStatus(path)
         ]
-    except Py4JError:
+        links = local_links(path)
+    except (Py4JError, PySparkException, OSError):
         raise StreamError("cannot list the events folder") from None
+    for name in links:
+        keep_entry(name, False, True)
     for name, folder in entries:
         keep_entry(name, folder)
+
+
+def has_batches(spark: SparkSession, checkpoint: str) -> bool:
+    try:
+        system, base = hadoop_path(spark, checkpoint)
+        path = base.suffix("/commits")
+        if not system.exists(path):
+            return False
+        names = [e.getPath().getName() for e in system.listStatus(path)]
+    except (Py4JError, PySparkException):
+        raise StreamError("cannot read the checkpoint folder") from None
+    return any(NUMBER.fullmatch(name) for name in names)
 
 
 def run_stream(
@@ -293,6 +334,8 @@ def run_stream(
     if PATTERN.search(events):
         raise StreamError(BAD_PATH)
     check_folder(spark, events)
+    if has_batches(spark, checkpoint) and not DeltaTable.isDeltaTable(spark, table):
+        raise StreamError(NO_TABLE)
     raw = (
         spark.readStream.option("maxFilesPerTrigger", 1)
         .option("maxFileAge", MAX_FILE_AGE)
