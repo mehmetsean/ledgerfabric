@@ -12,7 +12,7 @@ Options:
 
 Decision: the third option. `ledgerfabric.kql` accepts only the command forms that the [Git integration page](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/git-eventhouse-kql-database) lists as supported, and follows references between them. `kql_twin/` holds one hand-written DuckDB query per queryset tab.
 
-Complexity: the check reads the text a fixed number of times, O(n) for n characters. A mapping, policy or encoding command also costs O(c) per entry for the c columns of its table. The cap is 100000 characters, and `tests/test_kql.py::test_the_checker_stays_fast_at_the_size_cap` runs the check at the cap.
+Complexity: the check reads the text a fixed number of times and looks names, columns and ids up in hash tables, so the expected cost is O(n) for n characters. The cap is 100000 characters, and `tests/test_kql.py::test_the_checker_stays_fast_at_the_size_cap` runs the check at the cap.
 
 Trade-off: a script that passes can still fail in an Eventhouse. The DuckDB numbers show what the queries are meant to return, not what KQL returns.
 

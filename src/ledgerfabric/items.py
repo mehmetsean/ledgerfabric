@@ -111,7 +111,7 @@ def read_json(path: Path) -> tuple[dict[str, Any] | None, str]:
     except OSError:
         return None, "cannot read file"
     try:
-        data = json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicates)
+        data = json.loads(raw.decode("utf-8-sig"), object_pairs_hook=no_duplicates)
     except UnicodeDecodeError:
         return None, "file is not UTF-8"
     except RecursionError:

@@ -1,7 +1,9 @@
 import json
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +12,7 @@ from ledgerfabric.pipeline import PipelineError, clean, read_file
 
 RULES = [
     "file",
+    "character",
     "string",
     "outside",
     "command",
@@ -25,13 +28,19 @@ RULES = [
     "properties",
 ]
 MAX_CHARS = 100_000
+MAX_FINDINGS = 100
+MAX_ENTRIES = 100
+POLICY_FLAGS = ("IsEnabled", "IsTransactional", "PropagateIngestionProperties")
+OTHER_BREAK = re.compile("\r(?!\n)|[\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+UNREAD = re.compile(r"[^ -~\t\r\n]")
 TYPES = "bool datetime decimal dynamic guid int long real string timespan".split()
 TOKEN = re.compile(
-    r"""//[^\n]*|```.*?```|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|```|["'@]""",
+    r"""//[^\n]*|```.*?```|~~~|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|```|["'@]""",
     re.DOTALL,
 )
 NAME = r"([A-Za-z_]\w*)"
 TEXT = r"""(```[^`]*```|'[^'\n]*'|"[^"\n]*")"""
+QUOTED = r"""('[^'\n]*'|"[^"\n]*")"""
 WITH = r"(?:with\s*\([^()]*\)\s*)?"
 FORMS = {
     "table": (
@@ -45,7 +54,7 @@ FORMS = {
     "mapping": (
         r"\.create-or-alter\s+table\s+\w+\s+ingestion\s",
         rf"\.create-or-alter\s+table\s+{NAME}\s+ingestion\s+(\w+)\s+mapping\s+"
-        rf"{TEXT}\s+{TEXT}",
+        rf"{QUOTED}\s+{TEXT}",
     ),
     "policy": (
         r"\.alter\s+table\s+\w+\s+policy\s+update\s",
@@ -77,10 +86,11 @@ class KqlError(Exception):
 
 @dataclass
 class Schema:
-    tables: dict[str, list[str]] = field(default_factory=dict)
-    functions: dict[str, list[str]] = field(default_factory=dict)
+    tables: dict[str, dict[str, str]] = field(default_factory=dict)
+    functions: dict[str, tuple[list[str], list[str]]] = field(default_factory=dict)
     views: set[str] = field(default_factory=set)
-    mappings: set[tuple[str, str]] = field(default_factory=set)
+    mappings: set[tuple[str, str, str]] = field(default_factory=set)
+    policies: set[str] = field(default_factory=set)
 
     def defines(self, name: str) -> bool:
         return name in self.tables or name in self.functions or name in self.views
@@ -90,14 +100,22 @@ def blank(text: str) -> str:
     return re.sub(r"[^\n]", " ", text)
 
 
+def refuse(text: str, index: int, rule: str, what: str) -> KqlError:
+    line = text.count("\n", 0, index) + 1
+    return KqlError(rule, f"line {line}: {what} is not read")
+
+
 def mask(text: str) -> tuple[str, str]:
+    other = OTHER_BREAK.search(text)
+    if other:
+        raise refuse(text, other.start(), "character", "this line break")
     bare, masked, last = [], [], 0
     for match in TOKEN.finditer(text):
         token = match.group()
-        if token in ('"', "'", "```", "@"):
-            line = text.count("\n", 0, match.start()) + 1
-            what = "verbatim string" if token == "@" else "unterminated string"
-            raise KqlError("string", f"line {line}: {what} is not read")
+        if token in ('"', "'", "```", "~~~", "@"):
+            names = {"@": "verbatim string", "~~~": "tilde string"}
+            name = names.get(token, "unterminated string")
+            raise refuse(text, match.start(), "string", name)
         gap = text[last : match.start()]
         last = match.end()
         if token.startswith("//"):
@@ -107,7 +125,12 @@ def mask(text: str) -> tuple[str, str]:
             size = 3 if token.startswith("```") else 1
             bare += [gap, token]
             masked += [gap, token[:size], blank(token[size:-size]), token[-size:]]
-    return "".join([*bare, text[last:]]), "".join([*masked, text[last:]])
+    shape = "".join([*masked, text[last:]])
+    unread = UNREAD.search(shape)
+    if unread:
+        what = "this character outside strings and comments"
+        raise refuse(text, unread.start(), "character", what)
+    return "".join([*bare, text[last:]]), shape
 
 
 def balanced(masked: str) -> bool:
@@ -147,7 +170,7 @@ def new_name(schema: Schema, name: str) -> None:
         raise KqlError("duplicate", f"{name} is defined twice")
 
 
-def known_table(schema: Schema, name: str) -> list[str]:
+def known_table(schema: Schema, name: str) -> dict[str, str]:
     if name not in schema.tables:
         raise KqlError("reference", f"table {clean(name)} is not defined above")
     return schema.tables[name]
@@ -161,19 +184,21 @@ def add_table(schema: Schema, name: str, body: str) -> None:
         if not found or found[2] not in TYPES or found[1] in columns:
             raise KqlError("column", f"table {name} has a bad or repeated column")
         columns[found[1]] = found[2]
-    schema.tables[name] = list(columns)
+    schema.tables[name] = columns
 
 
 def add_function(schema: Schema, name: str, body: str) -> None:
     new_name(schema, name)
-    words = body[1:-1].split("|")[-1].split(None, 1)
+    steps = body[1:-1].split("|")
+    words = steps[-1].split(None, 1)
     listed = words[1].split(",") if words[:1] == ["project"] and words[1:] else []
-    schema.functions[name] = [column.strip() for column in listed]
+    schema.functions[name] = (steps[0].split(), [c.strip() for c in listed])
 
 
 def add_mapping(schema: Schema, table: str, kind: str, name: str, text: str) -> None:
-    columns = set(known_table(schema, table))
-    if (table, name[1:-1]) in schema.mappings:
+    columns = known_table(schema, table)
+    key = (table, kind, name[1:-1])
+    if key in schema.mappings:
         raise KqlError("duplicate", f"a mapping of {table} is defined twice")
     if kind not in ("json", "csv"):
         raise KqlError("mapping", "only json and csv mappings are checked")
@@ -184,21 +209,28 @@ def add_mapping(schema: Schema, table: str, kind: str, name: str, text: str) -> 
             raise KqlError("mapping", f"bad or repeated column for {table}")
         seen.add(column)
         properties = entry.get("Properties")
-        key = "Path" if kind == "json" else "Ordinal"
-        value = properties.get(key) if isinstance(properties, dict) else None
+        wanted = "Path" if kind == "json" else "Ordinal"
+        value = properties.get(wanted) if isinstance(properties, dict) else None
         start = r"\$.*" if kind == "json" else "[0-9]+"
         if not isinstance(value, str) or not re.fullmatch(start, value):
-            raise KqlError("mapping", f"column {column} needs a valid {key}")
-    schema.mappings.add((table, name[1:-1]))
+            raise KqlError("mapping", f"column {column} needs a valid {wanted}")
+    schema.mappings.add(key)
 
 
 def add_policy(schema: Schema, table: str, text: str) -> None:
-    columns = known_table(schema, table)
+    known_table(schema, table)
+    if table in schema.policies:
+        raise KqlError("duplicate", f"a second update policy on {table}")
+    schema.policies.add(table)
+    columns = list(schema.tables[table])
+    matched: set[str] = set()
     for entry in load_list(text, "policy"):
+        if not entry.keys() <= {"Source", "Query", *POLICY_FLAGS}:
+            raise KqlError("policy", "an unknown policy key")
         source, query = entry.get("Source"), entry.get("Query")
         if not isinstance(source, str) or not isinstance(query, str):
             raise KqlError("policy", "Source and Query must be texts")
-        for key in ("IsEnabled", "IsTransactional"):
+        for key in POLICY_FLAGS:
             if not isinstance(entry.get(key, True), bool):
                 raise KqlError("policy", f"{key} must be true or false")
         called = re.fullmatch(rf"{NAME}\(\)", query)
@@ -209,8 +241,12 @@ def add_policy(schema: Schema, table: str, text: str) -> None:
             raise KqlError("reference", f"function {called[1]} is not defined above")
         if source == table:
             raise KqlError("policy", "source and target must differ")
-        if schema.functions[called[1]] != columns:
+        first, listed = schema.functions[called[1]]
+        if first != [source]:
+            raise KqlError("policy", "function must start with the source table")
+        if called[1] not in matched and listed != columns:
             raise KqlError("policy", f"function must end by projecting {table} columns")
+        matched.add(called[1])
 
 
 def add_encoding(schema: Schema, table: str, column: str, text: str) -> None:
@@ -258,6 +294,13 @@ def check_command(schema: Schema, bare: str, masked: str) -> None:
     ADD[kind](schema, *parts)
 
 
+def capped(problems: list[Problem], path: str) -> list[Problem]:
+    if len(problems) <= MAX_FINDINGS:
+        return problems
+    rest = Problem(path, "file", f"more than {MAX_FINDINGS} findings")
+    return [*problems[:MAX_FINDINGS], rest]
+
+
 def scan(text: str, path: str = "DatabaseSchema.kql") -> tuple[list[Problem], Schema]:
     schema = Schema()
     if len(text) > MAX_CHARS:
@@ -280,7 +323,7 @@ def scan(text: str, path: str = "DatabaseSchema.kql") -> tuple[list[Problem], Sc
         except KqlError as error:
             message = f"line {line}: {clean(error, 200)}"
             problems.append(Problem(path, error.rule, message))
-    return problems, schema
+    return capped(problems, path), schema
 
 
 def check_script(text: str) -> list[Problem]:
@@ -292,13 +335,16 @@ def query_problem(content: str, schema: Schema) -> str:
         _, masked = mask(content)
     except KqlError as error:
         return str(error)
-    if re.search(r"^[ \t]*\.", masked, re.MULTILINE):
+    if re.search(r"(?:\A|[\s;])\.(?![.0-9])", masked):
         return "a query must not hold a management command"
     if not balanced(masked):
         return "brackets do not match"
-    first = re.match(r"\s*(\w+)", masked)
-    if not first or not schema.defines(first[1]):
-        return "a query must start with a table, view or function of the script"
+    shape = TOKEN.sub(lambda m: "\0" if m[0].startswith("//") else '""', content)
+    parts = re.split(r";|\n[ \t\r]*\n", shape)
+    statements = [p.replace("\0", "").strip() for p in parts]
+    firsts = [re.match(r"\w*", s) for s in statements if s]
+    if not firsts or not all(f and schema.defines(f[0]) for f in firsts):
+        return "each statement must start with a table, view or function of the script"
     return ""
 
 
@@ -308,31 +354,54 @@ def objects(value: object) -> list[dict[str, Any]]:
     return []
 
 
-def queryset_problems(data: dict[str, Any], schema: Schema, database: str) -> list[str]:
+def filled(value: object) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def source_problem(source: dict[str, Any], database: str, name: str) -> str:
+    kind = source.get("type")
+    if kind == "Fabric":
+        if source.get("databaseItemId") != database:
+            return "databaseItemId is not the id of the database item"
+        if source.get("databaseItemName") != name:
+            return "databaseItemName is not the name of the database item"
+    elif kind == "AzureDataExplorer":
+        if not all(filled(source.get(k)) for k in ("clusterUri", "databaseName")):
+            return "an AzureDataExplorer source needs clusterUri and databaseName"
+    else:
+        return "a data source type is unknown"
+    return ""
+
+
+def queryset_problems(
+    data: dict[str, Any], schema: Schema, database: str, name: str
+) -> list[str]:
     body = data.get("queryset")
     if not isinstance(body, dict):
         return ["queryset must be an object"]
     sources, tabs = objects(body.get("dataSources")), objects(body.get("tabs"))
     if not isinstance(body.get("version"), str) or not sources or not tabs:
         return ["queryset needs a version, data sources and tabs"]
-    found, ids = [], []
+    found: list[str] = []
+    ids: set[str] = set()
     for source in sources:
-        ids.append(source.get("id"))
-        if not isinstance(ids[-1], str) or not ids[-1] or ids.count(ids[-1]) > 1:
+        key = source.get("id")
+        if not isinstance(key, str) or not key or key in ids:
             found.append("a data source id is empty or repeated")
-        if source.get("type") not in ("Fabric", "AzureDataExplorer"):
-            found.append("a data source type is unknown")
-        elif source["type"] == "Fabric" and source.get("databaseItemId") != database:
-            found.append("databaseItemId is not the id of the database item")
-    seen: list[str] = []
+        else:
+            ids.add(key)
+        problem = source_problem(source, database, name)
+        if problem:
+            found.append(problem)
+    seen: set[str] = set()
     for tab in tabs:
         values = [tab.get(k) for k in ("id", "title", "content", "dataSourceId")]
         if not all(isinstance(v, str) for v in values):
             found.append("a tab needs id, title, content and dataSourceId texts")
             continue
-        seen.append(tab["id"])
-        if seen.count(tab["id"]) > 1:
+        if tab["id"] in seen:
             found.append("a tab id is repeated")
+        seen.add(tab["id"])
         if tab["dataSourceId"] not in ids:
             found.append("a tab names an unknown data source")
         problem = query_problem(tab["content"], schema)
@@ -356,7 +425,7 @@ def property_problems(data: dict[str, Any], eventhouse: str) -> list[str]:
 
 def read_text(root: Path, name: str) -> str:
     try:
-        return read_file(root / name, name, MAX_CHARS).decode("utf-8")
+        return read_file(root / name, name, MAX_CHARS).decode("utf-8-sig")
     except (PipelineError, UnicodeDecodeError) as error:
         raise KqlError("file", clean(str(error), 200)) from error
 
@@ -372,21 +441,34 @@ def read_object(root: Path, name: str) -> dict[str, Any]:
     return data
 
 
-def logical_id(root: Path, folder: str) -> str:
-    config = read_object(root, f"{folder}/.platform").get("config")
-    value = config.get("logicalId") if isinstance(config, dict) else None
-    if not isinstance(value, str):
-        raise KqlError("file", "no config.logicalId")
-    return value
+def platform(root: Path, folder: str) -> tuple[str, str]:
+    data = read_object(root, f"{folder}/.platform")
+    config, metadata = data.get("config"), data.get("metadata")
+    key = config.get("logicalId") if isinstance(config, dict) else None
+    name = metadata.get("displayName") if isinstance(metadata, dict) else None
+    if not isinstance(key, str) or not isinstance(name, str):
+        raise KqlError("file", "needs config.logicalId and metadata.displayName")
+    return key, name
+
+
+def listing(folder: Path) -> list[str]:
+    try:
+        with os.scandir(folder) as found:
+            names = [e.name for e in islice(found, MAX_ENTRIES + 1)]
+    except OSError as error:
+        raise KqlError("file", "cannot list the folder") from error
+    if len(names) > MAX_ENTRIES:
+        raise KqlError("file", f"over {MAX_ENTRIES} entries")
+    return sorted(names)
 
 
 def extra_files(root: Path, folder: str, expected: set[str]) -> list[Problem]:
     if (root / folder).is_symlink():
         return [Problem(clean(folder), "file", "the folder is a link")]
     try:
-        names = sorted(p.name for p in (root / folder).iterdir())
-    except OSError:
-        return [Problem(clean(folder), "file", "cannot list the folder")]
+        names = listing(root / folder)
+    except KqlError as error:
+        return [Problem(clean(folder), error.rule, str(error))]
     return [
         Problem(clean(f"{folder}/{name}"), "file", "unexpected file")
         for name in names
@@ -395,9 +477,13 @@ def extra_files(root: Path, folder: str, expected: set[str]) -> list[Problem]:
 
 
 def check_realtime(root: Path) -> list[Problem]:
+    try:
+        entries = listing(root)
+    except KqlError as error:
+        return [Problem(".", error.rule, str(error))]
     folders, problems = [], []
     for kind, expected in ITEM_FILES.items():
-        found = sorted(p.name for p in root.glob(f"*.{kind}"))
+        found = [name for name in entries if name.endswith(f".{kind}")]
         if len(found) != 1:
             text = f"needs exactly one folder, found {len(found)}"
             problems.append(Problem(f"*.{kind}", "file", text))
@@ -405,15 +491,15 @@ def check_realtime(root: Path) -> list[Problem]:
             problems += extra_files(root, folder, expected)
         folders += found[:1]
     if problems:
-        return problems
+        return capped(problems, ".")
     house, database, queryset = folders
     name = f"{house}/EventhouseProperties.json"
     try:
         read_object(root, name)
         name = f"{house}/.platform"
-        house_id = logical_id(root, house)
+        house_id = platform(root, house)[0]
         name = f"{database}/.platform"
-        database_id = logical_id(root, database)
+        database_id, database_name = platform(root, database)
         name = f"{database}/DatabaseSchema.kql"
         problems, schema = scan(read_text(root, name), clean(name))
         name = f"{database}/DatabaseProperties.json"
@@ -426,8 +512,8 @@ def check_realtime(root: Path) -> list[Problem]:
         data = read_object(root, name)
         problems += [
             Problem(clean(name), "queryset", m)
-            for m in queryset_problems(data, schema, database_id)
+            for m in queryset_problems(data, schema, database_id, database_name)
         ]
     except KqlError as error:
         problems.append(Problem(clean(name), error.rule, str(error)))
-    return problems
+    return capped(problems, ".")

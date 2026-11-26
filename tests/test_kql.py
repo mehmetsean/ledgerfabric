@@ -3,7 +3,7 @@ import json
 import re
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +13,20 @@ from hypothesis import strategies as st
 
 from flow_tools import ROOT
 from ledgerfabric import twin
-from ledgerfabric.kql import MAX_CHARS, RULES, check_realtime, check_script, scan
+from ledgerfabric.items import check_workspace
+from ledgerfabric.kql import (
+    MAX_CHARS,
+    MAX_ENTRIES,
+    MAX_FINDINGS,
+    RULES,
+    Schema,
+    add_mapping,
+    check_realtime,
+    check_script,
+    query_problem,
+    queryset_problems,
+    scan,
+)
 from ledgerfabric.stream import (
     COLUMNS,
     SCHEMA,
@@ -63,6 +76,19 @@ ACCEPTED = [
     view("{ t | summarize take_any(*) by a }"),
     "// .drop table t\n" + TABLE + "// .ingest\n",
     view("{ t | where a != '| x {' | summarize count() by a }"),
+    ".create-or-alter function f() { print 'it\\'s }' }",
+    '.create-or-alter function f() { print "a \\" }" }',
+    ".create-merge table t (a:string, // first (\n b:long)",
+    ".create-merge table t (a:string,\r\n b:long)\r\n",
+    TABLE + "// " + "x" * (MAX_CHARS - len(TABLE) - 3),
+    ".create-or-alter function f() { print '\u00e9 .drop' } // \u00e9",
+    mapping(ENTRY)
+    + "\n"
+    + mapping(ENTRY.replace('"Path": "$.a"', '"Ordinal": "0"'), "csv").split("\n", 1)[
+        1
+    ],
+    policy(POLICY.replace("true}", 'true, "PropagateIngestionProperties": false}')),
+    policy(POLICY).replace("{ t | project", "{ t | join (u) on a | project"),
 ]
 
 
@@ -80,6 +106,18 @@ BROKEN = [
     ("command", ".create-or-alter external table t (a:string)"),
     ("command", ".alter-merge table t policy retention softdelete = 1d"),
     ("outside", "print 1\n" + TABLE),
+    ("outside", "print 1"),
+    ("character", "// note\r.drop table x"),
+    ("character", TABLE + "// note\r.drop table t"),
+    ("character", TABLE + "// note\u2028.drop table t"),
+    ("character", TABLE + "// note\u2029.drop table t"),
+    ("character", TABLE + "// note\x0c.drop table t"),
+    ("character", TABLE + "// note\x85.drop table t"),
+    ("character", TABLE + "\u00a0.drop table t"),
+    ("character", TABLE + "\u200b.drop table t"),
+    ("character", ".create-merge table \u0131 (a:string)"),
+    ("string", ".create-or-alter function f() { print ~~~x~~~ }"),
+    ("syntax", mapping(ENTRY).replace("'m'", "```m```")),
     ("string", ".create-or-alter function f() { print 'x }"),
     ("string", ".create-or-alter function f() { print ```x }"),
     ("string", ".create-or-alter function f() { print @'x' }"),
@@ -91,6 +129,15 @@ BROKEN = [
     ("syntax", FUNC + ".alter table u policy update 1"),
     ("duplicate", TABLE + TABLE),
     ("duplicate", TABLE + ".create-or-alter function t() { print 1 }"),
+    (
+        "duplicate",
+        view("{ t | count }").replace("{ t | count }", "{ t | summarize count() }")
+        + "\n.create-or-alter materialized-view v on table t { t | summarize count() }",
+    ),
+    (
+        "duplicate",
+        policy(POLICY) + "\n.alter table u policy update ```" + POLICY + "```",
+    ),
     ("duplicate", mapping(ENTRY) + "\n" + mapping(ENTRY).split("\n", 1)[1]),
     ("column", ".create-merge table t (a:text)"),
     ("column", ".create-merge table t (a:string, a:long)"),
@@ -112,6 +159,7 @@ BROKEN = [
     ("mapping", mapping('[{"column": "a"}]')),
     ("mapping", mapping('[{"column": "a", "Properties": {"Path": "a"}}]')),
     ("mapping", mapping(ENTRY, "csv")),
+    ("mapping", mapping('[{"column": "a", "Properties": {"Ordinal": 0}}]', "csv")),
     ("mapping", mapping('[{"column": "a", "column": "b"}]')),
     ("mapping", mapping("[" * 20000)),
     ("policy", policy("not json")),
@@ -121,6 +169,13 @@ BROKEN = [
     ("policy", policy(POLICY.replace('"f()"', '"t | take 1"'))),
     ("policy", policy(POLICY.replace("true", '"yes"'))),
     ("policy", policy(POLICY, table="t")),
+    ("policy", policy(POLICY.replace("true}", 'true, "IsTransactional": "yes"}'))),
+    (
+        "policy",
+        policy(POLICY.replace("true}", 'true, "PropagateIngestionProperties": 1}')),
+    ),
+    ("policy", policy(POLICY.replace("true}", 'true, "ManagedIdentity": "x"}'))),
+    ("policy", policy(POLICY).replace("{ t | project", "{ u | project")),
     ("policy", policy(POLICY).replace("project a, b", "project b, a")),
     ("policy", policy(POLICY).replace("| project a, b", "")),
     ("policy", policy(POLICY).replace("| project a, b", "| project")),
@@ -139,9 +194,9 @@ def test_each_broken_script_names_its_rule(rule: str, text: str) -> None:
 
 
 def test_a_finding_gives_the_line_and_escapes_the_command() -> None:
-    found = check_script(TABLE + "\n.drop\x1b[31m table t")
+    found = check_script(TABLE + "\n.drop table '\x1b[31m'")
     assert found[0].path == "DatabaseSchema.kql"
-    assert found[0].message == "line 3: .drop\\x1b[31m table t is not supported"
+    assert found[0].message == "line 3: .drop table '\\x1b[31m' is not supported"
 
 
 def test_a_long_name_is_cut_in_the_message() -> None:
@@ -157,7 +212,162 @@ def test_the_shipped_items_are_clean_and_define_the_planned_objects() -> None:
     assert list(schema.tables) == ["ledger_events", "ledger_lines"]
     assert list(schema.functions) == ["to_ledger_lines"]
     assert schema.views == {"ledger_lines_latest"}
-    assert schema.mappings == {("ledger_events", "ledger_events_json")}
+    assert schema.mappings == {("ledger_events", "json", "ledger_events_json")}
+    assert schema.policies == {"ledger_lines"}
+
+
+LINES = (
+    ".create-merge table ledger_lines (line_id:string, period:string, "
+    "account_id:string, debit_cents:long, credit_cents:long, balance_cents:long, "
+    "event_time:datetime)\n"
+)
+FUNCTION = """.create-or-alter function to_ledger_lines() {
+    ledger_events
+    | extend balance_cents = debit_cents - credit_cents
+    | project line_id, period, account_id, debit_cents, credit_cents, \
+balance_cents, event_time
+}
+"""
+VIEW = """.create-or-alter materialized-view ledger_lines_latest on table ledger_lines
+{
+    ledger_lines
+    | summarize take_any(*) by line_id
+}
+"""
+SUMS = (
+    "| summarize lines = count(), debit_cents = sum(debit_cents), "
+    "credit_cents = sum(credit_cents) by "
+)
+
+
+def test_the_shipped_script_and_queries_say_what_is_planned() -> None:
+    text = SCRIPT.read_text(encoding="utf-8")
+    for piece in (LINES, FUNCTION, VIEW):
+        assert piece in text
+    update = text.split(".alter table ledger_lines policy update ```")[1]
+    assert json.loads(update.split("```")[0]) == [
+        {
+            "IsEnabled": True,
+            "Source": "ledger_events",
+            "Query": "to_ledger_lines()",
+            "IsTransactional": True,
+        }
+    ]
+    data = json.loads((WORKSPACE / QUERYSET).read_text(encoding="utf-8"))
+    tabs = {t["title"]: t["content"] for t in data["queryset"]["tabs"]}
+    assert tabs == {
+        "events_received": "ledger_events\n| summarize events = count()",
+        "lines_by_period": f"ledger_lines_latest\n{SUMS}period\n| order by period asc",
+        "lines_by_account": (
+            f"ledger_lines_latest\n{SUMS}account_id\n| order by account_id asc"
+        ),
+    }
+
+
+GIT_PAGE_CSV = (
+    ".create-or-alter table t ingestion csv mapping 'm' "
+    "\"[{'Properties':{'Ordinal':'0'},'column':'a','datatype':''}]\""
+)
+ESCAPED = (
+    ".create-or-alter table t ingestion json mapping 'm' "
+    '"[{\\"column\\": \\"a\\", \\"Properties\\": {\\"Path\\": \\"$.a\\"}}]"'
+)
+
+
+@pytest.mark.parametrize("command", [GIT_PAGE_CSV, ESCAPED])
+def test_escaped_and_single_quoted_json_is_refused(command: str) -> None:
+    found = check_script(TABLE + command)
+    assert [p.message for p in found] == ["line 2: the text is not valid JSON"]
+
+
+def test_the_findings_are_capped() -> None:
+    found = check_script(".drop table t\n" * 500)
+    assert len(found) == MAX_FINDINGS + 1
+    assert found[-1].message == f"more than {MAX_FINDINGS} findings"
+    assert len(check_script(".drop table t\n" * MAX_FINDINGS)) == MAX_FINDINGS
+
+
+class Lookups(dict[str, str]):
+    def __iter__(self) -> Iterator[str]:
+        raise AssertionError("a mapping must not walk every column")
+
+
+def test_a_mapping_looks_columns_up_without_walking_them() -> None:
+    schema = Schema(tables={"t": Lookups(a="string")})
+    add_mapping(schema, "t", "json", "'m'", f"```{ENTRY}```")
+    assert schema.mappings == {("t", "json", "m")}
+
+
+class Counted(str):
+    compared = 0
+
+    def __eq__(self, other: object) -> bool:
+        Counted.compared += 1
+        return str.__eq__(self, other)
+
+    __hash__ = str.__hash__
+
+
+def test_queryset_ids_are_not_compared_pair_by_pair() -> None:
+    sources = [
+        {
+            "id": Counted(i),
+            "type": "Fabric",
+            "databaseItemId": "d",
+            "databaseItemName": "n",
+        }
+        for i in range(200)
+    ]
+    tabs = [
+        {"id": Counted(i), "title": "", "content": "t", "dataSourceId": Counted(199)}
+        for i in range(200)
+    ]
+    data = {"queryset": {"version": "1", "dataSources": sources, "tabs": tabs}}
+    schema = Schema(tables={"t": {}})
+    Counted.compared = 0
+    assert queryset_problems(data, schema, "d", "n") == []
+    assert Counted.compared < 1000
+
+
+QUERIES = [
+    "ledger_events\n| count",
+    "ledger_events;\nledger_lines | count;",
+    "ledger_events\n\nledger_lines",
+    "ledger_events // note\n// more\n| count",
+    "ledger_events | where line_id != 'a\\n.drop; x'",
+    "ledger_events | where line_no between (1 .. 5)",
+    "ledger_events | where line_id != ```a\n\nfoo .x```",
+    "ledger_events\nfoo | count",
+]
+BAD_QUERIES = [
+    "ledger_events\r.drop table ledger_events",
+    "ledger_events // x\r.drop table ledger_events",
+    "ledger_events\u2028.drop table ledger_events",
+    "ledger_events\n\u00a0.drop table ledger_events",
+    "ledger_events\x0c.drop table ledger_events",
+    "ledger_events ; .drop table ledger_events",
+    "ledger_events;.drop table ledger_events",
+    "ledger_events .drop table ledger_events",
+    "ledger_events\t.drop table ledger_events",
+    "ledger_events; foo | count",
+    "ledger_events\n\nfoo | count",
+    "ledger_events\r\n \r\nfoo",
+    "ledger_events; | count",
+    ";",
+    "// only a note",
+]
+
+
+@pytest.mark.parametrize("content", QUERIES)
+def test_each_good_query_is_accepted(content: str) -> None:
+    schema = scan(SCRIPT.read_text(encoding="utf-8"))[1]
+    assert query_problem(content, schema) == ""
+
+
+@pytest.mark.parametrize("content", BAD_QUERIES)
+def test_each_smuggled_or_unknown_statement_is_refused(content: str) -> None:
+    schema = scan(SCRIPT.read_text(encoding="utf-8"))[1]
+    assert query_problem(content, schema) != ""
 
 
 def test_the_raw_table_and_mapping_match_the_event_files() -> None:
@@ -195,34 +405,85 @@ def section(key: str, value: object) -> Callable[[Any], object]:
     return lambda d: d["queryset"].update({key: value})
 
 
-QUERYSET_BREAKS = [
-    lambda d: d.update({"queryset": []}),
-    section("version", 1),
-    section("tabs", []),
-    section("tabs", [1]),
-    section("dataSources", {}),
-    section("dataSources", [1]),
-    source("id", ""),
-    source("type", "Other"),
-    source("databaseItemId", "x"),
-    lambda d: d["queryset"]["dataSources"].append(d["queryset"]["dataSources"][0]),
-    tab("title", 1),
-    tab("dataSourceId", "x"),
-    tab("content", "nothing\n| count"),
-    tab("content", ".drop table ledger_events"),
-    tab("content", "ledger_events\n.drop table ledger_events"),
-    tab("content", "ledger_events | where (1"),
-    tab("content", "ledger_events | where a == 'x"),
-    tab("content", ""),
-    tab("content", "let x = 1;\nledger_events"),
-    lambda d: d["queryset"]["tabs"].append(d["queryset"]["tabs"][0]),
+SHAPE = "queryset needs a version, data sources and tabs"
+TEXTS = "a tab needs id, title, content and dataSourceId texts"
+SOURCE_ID = "a data source id is empty or repeated"
+UNKNOWN = "a tab names an unknown data source"
+FIRST = "tab events_received: "
+COMMAND = FIRST + "a query must not hold a management command"
+STATEMENT = FIRST + (
+    "each statement must start with a table, view or function of the script"
+)
+AZURE = "an AzureDataExplorer source needs clusterUri and databaseName"
+
+
+def azure(**values: object) -> Callable[[Any], object]:
+    return lambda d: d["queryset"]["dataSources"][0].update(
+        {"type": "AzureDataExplorer", **values}
+    )
+
+
+QUERYSET_BREAKS: list[tuple[str, Callable[[Any], object], set[str]]] = [
+    ("queryset", change, set(messages))
+    for change, messages in [
+        (lambda d: d.update({"queryset": []}), ["queryset must be an object"]),
+        (section("version", 1), [SHAPE]),
+        (section("tabs", []), [SHAPE]),
+        (section("tabs", [1]), [SHAPE]),
+        (section("dataSources", {}), [SHAPE]),
+        (section("dataSources", []), [SHAPE]),
+        (section("dataSources", [1]), [SHAPE]),
+        (source("id", ""), [SOURCE_ID, UNKNOWN]),
+        (source("id", []), [SOURCE_ID, UNKNOWN]),
+        (source("type", "Other"), ["a data source type is unknown"]),
+        (
+            source("databaseItemId", "x"),
+            ["databaseItemId is not the id of the database item"],
+        ),
+        (
+            source("databaseItemName", "x"),
+            ["databaseItemName is not the name of the database item"],
+        ),
+        (azure(), [AZURE]),
+        (azure(clusterUri="https://x", databaseName=" "), [AZURE]),
+        (azure(clusterUri="", databaseName="d"), [AZURE]),
+        (
+            lambda d: d["queryset"]["dataSources"].append(
+                d["queryset"]["dataSources"][0]
+            ),
+            [SOURCE_ID],
+        ),
+        (tab("title", 1), [TEXTS]),
+        (tab("content", 1), [TEXTS]),
+        (tab("dataSourceId", "x"), [UNKNOWN]),
+        (tab("content", "nothing\n| count"), [STATEMENT]),
+        (tab("content", ".drop table ledger_events"), [COMMAND]),
+        (tab("content", "ledger_events\n.drop table ledger_events"), [COMMAND]),
+        (tab("content", "ledger_events | where (1"), [FIRST + "brackets do not match"]),
+        (
+            tab("content", "ledger_events | where a == 'x"),
+            [FIRST + "line 1: unterminated string is not read"],
+        ),
+        (tab("content", ""), [STATEMENT]),
+        (tab("content", "let x = 1;\nledger_events"), [STATEMENT]),
+        (
+            lambda d: d["queryset"]["tabs"].append(d["queryset"]["tabs"][0]),
+            ["a tab id is repeated"],
+        ),
+    ]
 ]
 PROPERTY_BREAKS = [
-    ("databaseType", "ReadOnly"),
-    ("parentEventhouseItemId", "x"),
-    ("oneLakeCachingPeriod", "30 days"),
-    ("oneLakeStandardStoragePeriod", 30),
+    ("properties", "databaseType", "ReadOnly"),
+    ("properties", "parentEventhouseItemId", "x"),
+    ("properties", "oneLakeCachingPeriod", "30 days"),
+    ("properties", "oneLakeStandardStoragePeriod", 30),
 ]
+
+
+def test_an_azure_source_with_both_values_is_accepted(tmp_path: Path) -> None:
+    root = broken_copy(tmp_path)
+    edit_json(root / QUERYSET, azure(clusterUri="https://x", databaseName="d"))
+    assert check_realtime(root) == []
 
 
 def broken_copy(tmp_path: Path) -> Path:
@@ -230,22 +491,74 @@ def broken_copy(tmp_path: Path) -> Path:
     return tmp_path / "workspace"
 
 
-@pytest.mark.parametrize("change", QUERYSET_BREAKS)
+@pytest.mark.parametrize(("rule", "change", "messages"), QUERYSET_BREAKS)
 def test_each_broken_queryset_is_reported(
-    tmp_path: Path, change: Callable[[Any], object]
+    tmp_path: Path, rule: str, change: Callable[[Any], object], messages: set[str]
 ) -> None:
     root = broken_copy(tmp_path)
     edit_json(root / QUERYSET, change)
-    assert {p.rule for p in check_realtime(root)} == {"queryset"}
+    found = check_realtime(root)
+    assert {p.rule for p in found} == {rule}
+    assert {p.message for p in found} == messages
 
 
-@pytest.mark.parametrize(("key", "value"), PROPERTY_BREAKS)
+@pytest.mark.parametrize(("rule", "key", "value"), PROPERTY_BREAKS)
 def test_each_broken_database_property_is_reported(
-    tmp_path: Path, key: str, value: object
+    tmp_path: Path, rule: str, key: str, value: object
 ) -> None:
     root = broken_copy(tmp_path)
     edit_json(root / PROPERTIES, lambda d: d.update({key: value}))
-    assert [p.rule for p in check_realtime(root)] == ["properties"]
+    assert [p.rule for p in check_realtime(root)] == [rule]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        QUERYSET,
+        PROPERTIES,
+        "kdb_events.KQLDatabase/DatabaseSchema.kql",
+        "kdb_events.KQLDatabase/.platform",
+        "eh_ledger.Eventhouse/EventhouseProperties.json",
+    ],
+)
+def test_a_byte_order_mark_is_accepted(tmp_path: Path, name: str) -> None:
+    root = broken_copy(tmp_path)
+    (root / name).write_bytes(b"\xef\xbb\xbf" + (root / name).read_bytes())
+    assert check_realtime(root) == []
+    assert check_workspace(root) == []
+
+
+def test_a_database_item_without_a_name_is_reported(tmp_path: Path) -> None:
+    root = broken_copy(tmp_path)
+    edit_json(root / "kdb_events.KQLDatabase/.platform", lambda d: d.pop("metadata"))
+    assert [p.message for p in check_realtime(root)] == [
+        "needs config.logicalId and metadata.displayName"
+    ]
+
+
+@pytest.mark.parametrize("inside", ["", "qs_events.KQLQueryset"])
+def test_a_folder_with_too_many_entries_is_refused(tmp_path: Path, inside: str) -> None:
+    root = broken_copy(tmp_path)
+    for index in range(MAX_ENTRIES):
+        (root / inside / f"f{index}").write_text("x", encoding="utf-8")
+    found = check_realtime(root)
+    assert [p.message for p in found] == [f"over {MAX_ENTRIES} entries"]
+
+
+def test_item_findings_are_capped(tmp_path: Path) -> None:
+    root = broken_copy(tmp_path)
+    edit_json(root / QUERYSET, section("tabs", [{}] * 500))
+    assert len(check_realtime(root)) == MAX_FINDINGS + 1
+
+
+def test_a_linked_workspace_root_is_followed(tmp_path: Path) -> None:
+    (tmp_path / "link").symlink_to(WORKSPACE)
+    assert check_realtime(tmp_path / "link") == []
+
+
+def test_a_missing_root_is_reported(tmp_path: Path) -> None:
+    found = check_realtime(tmp_path / "none")
+    assert [(p.path, p.message) for p in found] == [(".", "cannot list the folder")]
 
 
 @pytest.mark.parametrize(
@@ -357,11 +670,14 @@ def test_the_checker_agrees_with_a_simple_model(case: tuple[str, list[str]]) -> 
 
 
 def test_every_rule_has_a_broken_case() -> None:
-    covered = {rule for rule, _ in BROKEN} | {"queryset", "properties"}
+    covered = {rule for rule, _ in BROKEN}
+    covered |= {case[0] for case in QUERYSET_BREAKS}
+    covered |= {case[0] for case in PROPERTY_BREAKS}
     assert covered == set(RULES)
 
 
 PIECES = [".create-merge table ", ".alter table t policy update ", "t", "u", " "]
+PIECES += ["~~~", "\r", "\u2028", ";"]
 PIECES += ["(", ")", "{", "}", "[", "]", "'", '"', "```", "//", "\n", "|", "@", ":"]
 PIECES += [".create-or-alter ", "function ", "materialized-view ", "on table "]
 PIECES += ["ingestion json mapping ", ENTRY, POLICY, "long", ".alter column t.a "]
@@ -397,7 +713,22 @@ def test_odd_mapping_and_policy_shapes_are_findings(value: object) -> None:
 
 @pytest.mark.parametrize(
     "piece",
-    [" ", "'", "{", "}", "(", ".", "\n.", "x ", "with ", "\\", "```", "//", "} "],
+    [
+        " ",
+        "'",
+        "{",
+        "}",
+        "(",
+        ".",
+        "\n.",
+        "x ",
+        "with ",
+        "\\",
+        "```",
+        "//",
+        "} ",
+        "\n ",
+    ],
 )
 def test_the_checker_stays_fast_at_the_size_cap(piece: str) -> None:
     for head in ("", ".create-merge table t ", ".create-or-alter function "):
@@ -561,3 +892,11 @@ def test_the_twin_has_one_file_per_queryset_tab() -> None:
 
 def test_a_twin_without_event_files_is_a_clean_error(tmp_path: Path) -> None:
     twin_refuses(tmp_path, "the event folder has no event files")
+
+
+def test_a_twin_query_that_fails_is_a_clean_error(tmp_path: Path) -> None:
+    write_event_files([[FIRST_EVENT]], tmp_path / "events")
+    (tmp_path / "events_received.sql").write_text("SELECT nope", encoding="utf-8")
+    message = "kql twin failed: Binder Error"
+    with pytest.raises(TsqlError, match=re.escape(message)):
+        run_kql_twin(tmp_path / "events", tmp_path)

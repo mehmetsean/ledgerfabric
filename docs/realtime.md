@@ -28,7 +28,7 @@ Checks: `tests/test_stream.py::test_the_plan_is_late_exactly_where_it_says` comp
 
 ## Stream
 
-`run_stream` reads one file per micro-batch with the trigger `availableNow`, sets a watermark on `event_time` (default 86400 seconds), drops copies with `dropDuplicatesWithinWatermark` on `line_id`, and inserts new ids with a Delta MERGE inside `foreachBatch`. It returns the number of rows in the table. It stops the query after 600 seconds. The reasons are in [adr/0010-streaming-in-spark.md](adr/0010-streaming-in-spark.md).
+`run_stream` reads one file per micro-batch with the trigger `availableNow`, checks that every event has every field, sets a watermark on `event_time` (default 86400 seconds, from 1 to 31536000), drops copies with `dropDuplicatesWithinWatermark` on `line_id`, and inserts new ids with a Delta MERGE inside `foreachBatch`. It returns the number of rows in the table. It stops the query after 600 seconds. The reasons are in [adr/0010-streaming-in-spark.md](adr/0010-streaming-in-spark.md).
 
 | Behavior | Test |
 | --- | --- |
@@ -38,6 +38,7 @@ Checks: `tests/test_stream.py::test_the_plan_is_late_exactly_where_it_says` comp
 | A batch that runs again after a crash adds no row twice | `tests/test_stream.py::test_a_batch_rerun_after_a_crash_adds_no_row_twice` |
 | A stored row is never changed by a later copy | `tests/test_stream.py::test_a_stored_row_is_never_changed_by_a_later_copy` |
 | An event with a missing field stops the stream, and that batch is not written | `tests/test_stream.py::test_a_missing_field_stops_the_stream_before_the_write` |
+| A late event or a later copy with a missing field stops the stream too | `tests/test_stream.py::test_a_bad_event_that_would_be_dropped_still_stops_the_stream` |
 | A broken JSON line stops the stream | `tests/test_stream.py::test_a_broken_json_line_stops_the_stream` |
 
 Which late events are dropped: with one file per micro-batch in one run, a row is dropped when its event time is at or before the newest event time of the files before the previous one, minus the delay. So a row that is behind the watermark in the very next file is still kept (`tests/test_stream.py::test_a_row_behind_the_watermark_in_the_next_file_is_still_kept`). The result depends on how events are grouped into files. Files that arrive across separate runs are not tested.
@@ -58,13 +59,13 @@ The script has no watermark step, so the late events that the Spark table drops 
 
 ## Structure check
 
-`check_script(text)` reads one script and `check_realtime(folder)` reads the three items. This is not a KQL parser. It accepts the six command forms that the Git integration page lists as supported:
+`check_script(text)` reads one script and `check_realtime(folder)` reads the three items. This is not a KQL parser. It accepts the six command forms that the [Git integration page](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/git-eventhouse-kql-database) lists as supported:
 
 | Command | Form read |
 | --- | --- |
 | `.create-merge table` | name, typed columns, optional `with (...)` |
 | `.create-or-alter function` | optional `with (...)`, name, parameters without brackets, one body |
-| `.create-or-alter table ... ingestion` | `json` or `csv` mapping with a quoted name and a quoted JSON list |
+| `.create-or-alter table ... ingestion` | `json` or `csv` mapping with a name in single or double quotes and a quoted JSON list |
 | `.alter table ... policy update` | a quoted JSON list |
 | `.alter column ... policy encoding` | `type=` with a quoted value |
 | `.create-or-alter materialized-view` | optional `with (...)`, name, `on table`, one body |
@@ -73,28 +74,43 @@ The script has no watermark step, so the late events that the Spark table drops 
 
 | Rule | Reports |
 | --- | --- |
-| `file` | a missing, unreadable, oversized (over 100000 characters), linked, unexpected or badly shaped item file or folder |
-| `string` | an unterminated or verbatim string |
+| `file` | a missing, unreadable, oversized (a file over 100000 bytes, or script text over 100000 characters), linked, unexpected or badly shaped item file or folder; the queryset `.platform` is not read by this check. A folder with over 100 entries is refused, and findings after the first 100 are replaced by one line |
+| `character` | a line break other than LF or CRLF, anywhere, or a character outside strings and comments that is not printable ASCII, a tab or a line break |
+| `string` | an unterminated, verbatim or `~~~` string |
 | `outside` | text before the first command |
 | `command` | a command that is not one of the six |
 | `bracket` | brackets that do not match |
 | `syntax` | a supported command in a form that is not read |
-| `duplicate` | an object or mapping defined twice |
+| `duplicate` | a table, function or view name used twice, a mapping with the same table, kind and name, or a second update policy on one table |
 | `column` | a bad type or a repeated column in a table |
 | `reference` | a table, column or function that is not defined above the command |
-| `mapping` | a mapping list with bad JSON, an unknown column, or no path or ordinal |
-| `policy` | a bad update policy, or a function whose last step does not project the target columns in order |
+| `mapping` | another kind than `json` or `csv`, bad JSON, an unknown or repeated column, or no `Path` starting with `$` (json) or `Ordinal` as digits in quotes (csv) |
+| `policy` | bad JSON, an unknown key, a wrong type, a `Query` other than `name()`, equal source and target, or a function that does not start with the source table or does not end by projecting the target columns in order |
 | `view` | a view that does not read its source table or does not end in one `summarize` |
-| `queryset` | a bad queryset: sources, tabs, database id, or a query that starts with an unknown name |
-| `properties` | database properties that do not match the Eventhouse item |
+| `queryset` | no version, data sources or tabs; an empty or repeated source id; an unknown source type; a `Fabric` source whose `databaseItemId` or `databaseItemName` differs from the database item; an `AzureDataExplorer` source without `clusterUri` and `databaseName`; a tab without its four text fields, a repeated tab id or an unknown source; a query with bad brackets, an unread character or string, a dot at the start or after whitespace or `;` that is not followed by a dot or a digit, or a statement that starts with an unknown name |
+| `properties` | a database type other than `ReadWrite`, a parent id that is not the logical id of the Eventhouse, or a period not written like `P30D` |
 
-Every rule has a broken case in `tests/test_kql.py`.
+Every rule has a broken case in `tests/test_kql.py`. A UTF-8 byte order mark at the start of a file is accepted.
 
-Not checked: query operators and functions, column names inside queries, function bodies apart from the last `project` of a policy function, column types between a policy function and its target, and the encoding type value. Refused although KQL may allow them: queries that start with `let`, a view over another view, and mapping kinds other than `json` and `csv`.
+Not checked:
+
+- Query operators and functions, and column names inside queries.
+- A second statement in a query is found only after a `;` or a blank line.
+- Function bodies apart from the first and the last step of an update policy function. Other tables that such a function reads, for example in a `join`, are not checked.
+- Column types between a policy function and its target, and the encoding type value.
+
+Refused although KQL or Fabric may allow them:
+
+- Escape sequences in a quoted JSON list are not decoded, and JSON written with single quotes is not read. So the csv mapping example on the Git integration page is rejected (`tests/test_kql.py::test_escaped_and_single_quoted_json_is_refused`).
+- A csv `Ordinal` written as a number, mapping kinds other than `json` and `csv`, and a mapping name in triple backticks.
+- An update policy `Query` other than `name()`, policy keys other than `Source`, `Query`, `IsEnabled`, `IsTransactional` and `PropagateIngestionProperties` (so `ManagedIdentity` too), and a policy function that starts with `let`.
+- Queries that start with `let`, a view over another view, verbatim and `~~~` strings, and non-ASCII characters outside strings and comments.
+
+Other limits: the link check and the file read are separate steps, so a link swapped in between them is not caught by the folder check (the read itself does not follow a link at the file name). A linked workspace root folder is followed. The item folder checker `ledgerfabric.items` has no cap on entries or findings.
 
 ## DuckDB twin
 
-`ledgerfabric.twin.run_kql_twin` loads the event files into DuckDB, builds `ledger_lines_latest` as one row per `line_id`, and runs the three files in `kql_twin/`. It gives expected numbers for the queryset. It does not run or translate KQL, and it does not mirror the update policy. The queries are written by hand: only the tab titles are tied to the file names. `tests/test_kql.py::test_the_twin_numbers_equal_sums_from_the_csv` compares the numbers with sums read from the CSV file.
+`ledgerfabric.twin.run_kql_twin` reads the `.json` files of one folder in Python, refuses a missing field, a wrong type, another file or a link, skips names that start with `.` or `_`, reads at most 1000 entries and 100000000 bytes, loads the rows into DuckDB, builds `ledger_lines_latest` as one row per `line_id`, and runs the three files in `kql_twin/`. It gives expected numbers for the queryset. It does not run or translate KQL, and it does not mirror the update policy. The queries are written by hand: only the tab titles are tied to the file names. `tests/test_kql.py::test_the_twin_numbers_equal_sums_from_the_csv` compares the numbers with sums read from the CSV file.
 
 ## Not run
 
