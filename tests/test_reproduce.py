@@ -18,11 +18,11 @@ PAGES = [rr.README, rr.BENCH]
 
 HAND = {
     "journal_lines": [
-        "line_id,posting_date,period,account_id,debit_cents,credit_cents",
-        "L1,2025-01-05,2025-01,100,500,0",
-        "L2,2025-01-05,2025-01,200,0,500",
-        "L3,2025-02-01,2025-02,100,300,0",
-        "L4,2025-02-01,2025-02,200,0,200",
+        "line_id,posting_date,period,account_id,debit_cents,credit_cents,memo",
+        "L1,2025-01-05,2025-01,100,500,0,a",
+        "L2,2025-01-05,2025-01,200,0,500,b",
+        "L3,2025-02-01,2025-02,100,300,0,c",
+        "L4,2025-02-01,2025-02,200,0,200,d",
     ],
     "ar_invoices": [
         "invoice_id,invoice_date,amount_cents",
@@ -54,7 +54,7 @@ HAND = {
 def test_data_numbers_on_hand_made_files(tmp_path: Path) -> None:
     for name, lines in HAND.items():
         (tmp_path / f"{name}.csv").write_text("\n".join(lines) + "\n", "utf-8")
-    assert rr.data_numbers(tmp_path) == rr.DataNumbers(
+    assert rr.data_numbers(tmp_path, 1) == rr.DataNumbers(
         months=3,
         csv_rows=16,
         replays=4,
@@ -71,13 +71,23 @@ def test_data_numbers_on_hand_made_files(tmp_path: Path) -> None:
     )
 
 
-def test_the_planted_row_rule_matches_the_splitter(tmp_path: Path) -> None:
+def test_the_planted_counts_come_from_the_answer_key(tmp_path: Path) -> None:
+    for name, lines in HAND.items():
+        kept = lines[:2] if name == "ar_invoices" else lines[:1]
+        if name == "ap_payments":
+            kept = [lines[0], "P1,2025-02-10,B1,100"]
+        (tmp_path / f"{name}.csv").write_text("\n".join(kept) + "\n", "utf-8")
+    data = rr.data_numbers(tmp_path, 1)
+    assert (data.months, data.csv_rows) == (2, 2)
+    assert (data.replays, data.amendments, data.bronze_rows) == (1, 0, 3)
+
+
+def test_the_planted_counts_of_the_synthetic_data(tmp_path: Path) -> None:
     write_dataset(generate(Params(seed=42, months=12)), tmp_path)
-    batches, answer = split_batches(tmp_path, 42)
-    data = rr.data_numbers(tmp_path)
+    batches, _ = split_batches(tmp_path, 42)
+    data = rr.data_numbers(tmp_path, 42)
     assert data.months == len(batches) == 12
-    assert data.replays == len(answer["replays"]) == 22
-    assert data.amendments == len(answer["amendments"]) == 11
+    assert (data.replays, data.amendments) == (22, 11)
     held = sum(len(rows) for b in batches for rows in b.rows.values())
     assert data.bronze_rows == held
 
@@ -96,13 +106,12 @@ GOOD: dict[str, Any] = {
     "commit": "abcdef1",
     "seed": 42,
     "runs": 3,
+    "other_work": True,
     "sizes": [
         {
             "months": 12,
             "batches": 12,
-            "load_start": [1.0, 2.0, 3.0],
             "load_end": [1.0, 2.0, 3.0],
-            "load_during": 11,
             "merge": TIMED,
             "baseline": TIMED,
         }
@@ -135,7 +144,7 @@ def test_a_good_record_is_read() -> None:
     assert rr.parse_record(GOOD) == GOOD
 
 
-KEYS = "format, date, machine, commit, seed, runs, sizes, overhead"
+KEYS = "format, date, machine, commit, seed, runs, other_work, sizes, overhead"
 POSITIVE = "must be a number above 0 and at most 1000000000"
 WHOLE = "must be a whole number from 1 to"
 
@@ -156,8 +165,10 @@ WHOLE = "must be a whole number from 1 to"
         ("sizes.0.months", 121, f"record.sizes.0.months {WHOLE} 120"),
         ("sizes.0.batches", 1.5, f"record.sizes.0.batches {WHOLE} 1000000000"),
         ("sizes.0.load_end", [1.0], "load_end must list three numbers above 0"),
-        ("sizes.0.load_start.1", -1, "load_start must list three numbers above 0"),
-        ("sizes.0.load_during", 0, f"load_during {POSITIVE}"),
+        ("overhead.load_start.1", -1, "load_start must list three numbers above 0"),
+        ("overhead.load_end", [], "load_end must list three numbers above 0"),
+        ("other_work", 1, "record.other_work must be true or false"),
+        ("other_work", "yes", "record.other_work must be true or false"),
         ("sizes.0.merge", None, "record.sizes.0.merge must be an object"),
         ("sizes.0.merge.sequence_s", float("nan"), f"sequence_s {POSITIVE}"),
         ("sizes.0.baseline.last_batch_s", float("inf"), f"last_batch_s {POSITIVE}"),
@@ -218,7 +229,8 @@ PATHS = [
     "machine",
     "sizes",
     "sizes.0",
-    "sizes.0.load_start",
+    "sizes.0.load_end",
+    "other_work",
     "sizes.0.merge",
     "sizes.0.merge.sequence_s",
     "overhead",
@@ -367,7 +379,7 @@ def test_the_committed_pages_pass_the_check(
     assert rr.main(["--check"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("ok: ")
-    assert "are not measured again by this script" in out
+    assert "(rates against seconds, last batch not above sequence)" in out
 
 
 @pytest.mark.parametrize("name", PAGES)
@@ -428,14 +440,14 @@ def test_a_missing_statement_is_named(
     assert found == [f"{rr.README}: expected once, found 0 times: DDL for 7 tables"]
 
 
-NOT_RUN = "Month inputs not run to the end, so with no result"
+NO_RESULT = "no result."
 
 
 @pytest.mark.parametrize(
     ("months", "sentence"),
     [
-        ([12], f"{NOT_RUN}: 36 and 120."),
-        ([12, 36], f"{NOT_RUN}: 120."),
+        ([12], "The 36 and 120 month inputs have no result."),
+        ([12, 36], "The 120 month input has no result."),
         ([12, 36, 120], None),
     ],
 )
@@ -446,8 +458,88 @@ def test_the_months_not_run_follow_the_record(
     record = rr.parse_record({**GOOD, "sizes": sizes})
     data = {m: numbers(m, 100) for m in months}
     claims = rr.benchmark_claims(record, data)
-    found = [c for c in claims if c.startswith(NOT_RUN)]
+    found = [c for c in claims if c.endswith(NO_RESULT)]
     assert found == ([sentence] if sentence else [])
+
+
+@pytest.mark.parametrize(
+    ("other_work", "machine", "scope", "limit", "run"),
+    [
+        (
+            True,
+            "This was not a quiet machine: other work ran on it during the runs.",
+            "and the machine was not quiet.",
+            "made on one machine while other work ran on it, so",
+            "In the recorded run, made while other work ran on the machine, at",
+        ),
+        (
+            False,
+            "The record notes no other work on the machine during the runs.",
+            "can differ in another run.",
+            "made on one machine, so",
+            "In the recorded run, at",
+        ),
+    ],
+)
+def test_the_words_about_other_work_follow_the_record(
+    other_work: bool, machine: str, scope: str, limit: str, run: str
+) -> None:
+    record = rr.parse_record(changed("other_work", other_work))
+    assert rr.machine_note(record) == machine
+    assert scope in rr.scope_note(record)
+    assert limit in rr.readme_limit(record)
+    assert rr.timing_sentence(record).startswith(run)
+    claims = rr.benchmark_claims(record, {12: numbers(12, 100)})
+    assert machine in claims
+    assert rr.scope_note(record) in claims
+
+
+def test_the_last_batch_words_name_the_full_reload() -> None:
+    slow = {**TIMED, "last_batch_s": 3.0, "sequence_s": 11.0}
+    record = rr.parse_record(changed("sizes.0.merge", slow))
+    assert rr.timing_sentence(record).endswith(
+        "slower than the full reload over the whole sequence and slower than "
+        "the full reload on the last batch."
+    )
+
+
+def test_a_cleared_note_makes_the_check_fail(
+    copied: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = copied / rr.RECORD
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["other_work"] = False
+    path.write_text(json.dumps(record), encoding="utf-8")
+    code, out, _ = run_check(copied, capsys)
+    assert code == 1
+    assert "mismatch: README.md" in out
+    assert "mismatch: docs/benchmark.md" in out
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "hundreds",
+        "thousands",
+        "billion",
+        "tenfold",
+        "doubled",
+        "third",
+        "quarter",
+        "dozens",
+        "both",
+        "couple",
+        "\u00bd",
+    ],
+)
+def test_the_forms_named_in_the_limits_are_not_seen(form: str) -> None:
+    assert rr.NUMBER.search(f"It is {form} here") is None
+    assert form.isascii() is False or form in (ROOT / rr.README).read_text("utf-8")
+
+
+@pytest.mark.parametrize("word", [*rr.WORDS, *rr.MORE_WORDS, "7", "v7"])
+def test_every_listed_form_is_seen(word: str) -> None:
+    assert rr.NUMBER.search(f"It is {word.capitalize()} here")
 
 
 def test_every_exempt_phrase_gives_a_reason() -> None:
@@ -512,6 +604,8 @@ def leaves(value: Any, where: tuple[Any, ...] = ()) -> list[tuple[Any, ...]]:
 
 
 def other_value(value: Any) -> Any:
+    if isinstance(value, bool):
+        return not value
     if isinstance(value, str):
         return value[:-1] + ("1" if value[-1] != "1" else "2")
     return value + 1

@@ -54,8 +54,8 @@ ADR_PATH = re.compile(r"docs/adr/\d{4}-[a-z0-9-]+\.md")
 Record = dict[str, Any]
 Rule = tuple[Callable[[Any], bool], str]
 TIMING_NOTE = (
-    f"timing values are compared with {RECORD} "
-    "and are not measured again by this script"
+    f"timing values are checked only for consistency with {RECORD} "
+    "(rates against seconds, last batch not above sequence); nothing reruns them"
 )
 
 EXEMPT: dict[str, dict[str, str]] = {
@@ -66,7 +66,6 @@ EXEMPT: dict[str, dict[str, str]] = {
         "3. Run the whole flow": "list marker",
         "4. Run the planted failure": "list marker",
         "(it passes when the run exits with 1)": "exit code, tests/test_demo.py",
-        "one name for both": "article, not a count",
         "exits with 0 when no step failed, 1 when a step failed and 2 when": (
             "exit codes, tests/test_monitor.py"
         ),
@@ -82,7 +81,6 @@ EXEMPT: dict[str, dict[str, str]] = {
     BENCH: {
         "exits 1 if they differ": "exit code, tests/test_benchmark.py",
         "A ratio above 1 means": "meaning of a ratio",
-        "One machine, one recorded run of each command": "scope of the record",
     },
 }
 
@@ -120,7 +118,7 @@ def open_count(invoices: list[dict[str, str]], paid: list[dict[str, str]]) -> in
     return sum(int(r["amount_cents"]) > totals[r["invoice_id"]] for r in invoices)
 
 
-def data_numbers(folder: Path) -> DataNumbers:
+def data_numbers(folder: Path, seed: int) -> DataNumbers:
     tables = {name: read_rows(folder / f"{name}.csv") for name in KEYS_AND_DATES}
     months = {
         row[date][:7]
@@ -138,8 +136,9 @@ def data_numbers(folder: Path) -> DataNumbers:
         pairs.add((row["period"], row["account_id"]))
         sums[row["period"]][0] += int(row["debit_cents"])
         sums[row["period"]][1] += int(row["credit_cents"])
-    replays = 2 * (len(months) - 1)
-    amendments = len(months) - 1
+    _, answer = split_batches(folder, seed)
+    replays = len(answer["replays"])
+    amendments = len(answer["amendments"])
     return DataNumbers(
         months=len(months),
         csv_rows=rows,
@@ -161,7 +160,7 @@ def synthetic_numbers(seed: int, months: int) -> DataNumbers:
     with tempfile.TemporaryDirectory() as folder:
         source = Path(folder) / "source"
         write_dataset(generate(Params(seed=seed, months=months)), source)
-        return data_numbers(source)
+        return data_numbers(source, seed)
 
 
 def need(ok: bool, message: str) -> None:
@@ -194,6 +193,7 @@ LOADS = (
     lambda v: isinstance(v, list) and len(v) == 3 and all(map(is_amount, v)),
     "must list three numbers above 0",
 )
+FLAG = (lambda v: type(v) is bool, "must be true or false")
 COMMIT = text_like(r"[0-9a-f]{7,40}")
 WAY = {"last_batch_s": AMOUNT, "sequence_s": AMOUNT}
 TIMING = {**WAY, "input_rows_per_s": COUNT, "delta_files": COUNT}
@@ -201,8 +201,7 @@ LOAD = {"load_start": LOADS, "load_end": LOADS}
 SIZE = {
     "months": MONTH,
     "batches": COUNT,
-    **LOAD,
-    "load_during": AMOUNT,
+    "load_end": LOADS,
     "merge": TIMING,
     "baseline": TIMING,
 }
@@ -223,6 +222,7 @@ SHAPE = {
     "commit": COMMIT,
     "seed": COUNT,
     "runs": COUNT,
+    "other_work": FLAG,
     "sizes": [SIZE],
     "overhead": OVERHEAD,
 }
@@ -316,7 +316,10 @@ def data_table(data: DataNumbers) -> str:
         "synthetic data | value",
         [
             ("monthly batches", data.months),
-            ("input CSV rows in five tables", data.csv_rows),
+            (
+                f"input CSV rows in {number_word(len(KEYS_AND_DATES))} tables",
+                data.csv_rows,
+            ),
             ("planted replayed rows", data.replays),
             ("planted amended rows", data.amendments),
             ("bronze rows", data.bronze_rows),
@@ -340,6 +343,30 @@ def compare(first: float, second: float) -> str:
     return "slower than" if first > second else "faster than"
 
 
+def machine_note(record: Record) -> str:
+    if record["other_work"]:
+        return "This was not a quiet machine: other work ran on it during the runs."
+    return "The record notes no other work on the machine during the runs."
+
+
+def scope_note(record: Record) -> str:
+    start = "One machine, one recorded run of each command"
+    if record["other_work"]:
+        return (
+            f"{start}, and the machine was not quiet. The times and their ratios "
+            "can differ on a quiet machine."
+        )
+    return f"{start}. The times and their ratios can differ in another run."
+
+
+def readme_limit(record: Record) -> str:
+    busy = " while other work ran on it" if record["other_work"] else ""
+    return (
+        f"The timing record was made on one machine{busy}, so it says little about "
+        "other machines and nothing about Microsoft Fabric."
+    )
+
+
 def timing_sentence(record: Record) -> str:
     parts = []
     for item in record["sizes"]:
@@ -348,12 +375,10 @@ def timing_sentence(record: Record) -> str:
         last = compare(merge["last_batch_s"], full["last_batch_s"])
         parts.append(
             f"at {item['months']} months the merge was {whole} the full reload over "
-            f"the whole sequence and {last} it on the last batch"
+            f"the whole sequence and {last} the full reload on the last batch"
         )
-    return (
-        "In the recorded run, made while other work ran on the machine, "
-        f"{'; '.join(parts)}."
-    )
+    busy = ", made while other work ran on the machine" if record["other_work"] else ""
+    return f"In the recorded run{busy}, {'; '.join(parts)}."
 
 
 def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
@@ -374,13 +399,16 @@ def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
         f"DDL for {tables} tables",
         f"{number_word(checks)} data quality checks",
         f"({stack}, {pins}, including a Delta MERGE)",
-        f"On this Mac ({stack}, Spark in local mode)",
+        f"On a local machine ({stack}, Spark in local mode)",
         f"On synthetic data (seed {SEED}, {fixture} months)",
         f"of the {number_word(len(LAYERS))} batch notebooks",
         f"runs in the tests ({fixture} months)",
-        f"by hand with `python benchmarks/run.py --months {MONTHS} --equality-only`",
+        f"by hand with `.venv/bin/python benchmarks/run.py --months {MONTHS} "
+        "--equality-only`",
         "which exits 1 if silver or gold differ.",
         f"JDK {JDK_MAJOR} must be on the PATH",
+        f"It prints at most {MAX_PROBLEMS} mismatch lines and then a count of the "
+        "rest.",
         f"To check merge against full reload on {MONTHS} months of synthetic data: "
         f"`.venv/bin/python benchmarks/run.py --months {MONTHS} --equality-only`",
         f"The local Delta version is {PINS['delta-spark']},",
@@ -401,15 +429,12 @@ def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
             ],
         ),
         timing_sentence(record),
+        readme_limit(record),
     ]
 
 
-def load_text(item: dict[str, Any]) -> str:
-    start, end = (
-        " ".join(f"{value:.2f}" for value in item[name])
-        for name in ("load_start", "load_end")
-    )
-    return f"Load average (1, 5 and 15 minutes) at the start {start}, at the end {end}."
+def load_values(values: list[float]) -> str:
+    return " ".join(f"{value:.2f}" for value in values)
 
 
 def size_block(item: dict[str, Any], data: DataNumbers) -> str:
@@ -417,10 +442,10 @@ def size_block(item: dict[str, Any], data: DataNumbers) -> str:
     lines = [
         f"### {months} months",
         "",
-        f"Command: `python benchmarks/run.py --months {months}`. "
+        f"Command: `.venv/bin/python benchmarks/run.py --months {months}`. "
         f"{item['batches']} batches, {data.bronze_rows} input rows with the planted "
-        f"rows. {load_text(item)} A reading during the run showed a 1 minute load of "
-        f"{item['load_during']:.2f}.",
+        "rows. Load average (1, 5 and 15 minutes), read by hand when the end of the "
+        f"run was seen: {load_values(item['load_end'])}.",
         "",
         "| method | last batch s | whole sequence s | input rows per s | delta files |",
         "| --- | --- | --- | --- | --- |",
@@ -454,10 +479,13 @@ def runs_text(runs: int) -> str:
 
 def overhead_block(item: dict[str, Any]) -> str:
     lines = [
-        f"Command: `python benchmarks/overhead.py --months {item['months']} "
+        "Command: `.venv/bin/python benchmarks/overhead.py "
+        f"--months {item['months']} "
         f"--runs {item['runs']}`. Measured with the library, notebook and twin code "
         f"of commit {item['commit']}, seed {item['seed']}: "
-        f"{runs_text(item['runs'])}. {load_text(item)}",
+        f"{runs_text(item['runs'])}. Load average (1, 5 and 15 minutes) at the "
+        f"start {load_values(item['load_start'])}, at the end "
+        f"{load_values(item['load_end'])}.",
         "",
         "| way | last batch s | whole sequence s |",
         "| --- | --- | --- |",
@@ -485,6 +513,8 @@ def benchmark_claims(record: Record, data: dict[int, DataNumbers]) -> list[str]:
         f"seed {record['seed']}, one warm up and {record['runs']} timed runs per "
         "method, the median of the timed runs.",
         f"Machine: {record['machine']}.",
+        machine_note(record),
+        scope_note(record),
         f"{replays} planted replays and {amends} planted amendment per batch after "
         "the first",
     ]
@@ -494,10 +524,8 @@ def benchmark_claims(record: Record, data: dict[int, DataNumbers]) -> list[str]:
     ran = [item["months"] for item in sizes]
     missing = [str(months) for months in PLANNED_MONTHS if months not in ran]
     if missing:
-        claims.append(
-            f"Month inputs not run to the end, so with no result: "
-            f"{' and '.join(missing)}."
-        )
+        noun = "inputs have" if len(missing) > 1 else "input has"
+        claims.append(f"The {' and '.join(missing)} month {noun} no result.")
     return claims
 
 

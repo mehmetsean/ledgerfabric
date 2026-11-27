@@ -18,7 +18,7 @@ def test_spark_results_match_the_readme_numbers(
 ) -> None:
     source = tmp_path / "source"
     write_dataset(generate(Params(seed=SEED, months=MONTHS)), source)
-    data = data_numbers(source)
+    data = data_numbers(source, SEED)
     batches, _ = split_batches(source, SEED)
     root = tmp_path / "lake"
     (root / "Files" / "schema").mkdir(parents=True)

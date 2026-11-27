@@ -23,6 +23,14 @@ class FakeContext:
 class FakeSpark:
     sparkContext = FakeContext()
 
+    def __init__(self, work: Path | None = None) -> None:
+        self.work = work
+        self.stopped: list[int] = []
+
+    def stop(self) -> None:
+        if self.work is not None:
+            self.stopped.append(len(list(self.work.iterdir())))
+
 
 def batches() -> list[Batch]:
     return [Batch(n, f"batch_{n:03d}_2025-01", {}, {}) for n in (1, 2)]
@@ -171,10 +179,12 @@ def test_table_lines_take_the_median_of_the_runs() -> None:
     assert overhead.table_lines(results)[2] == "| pipeline | 5.00 | 6.00 |"
 
 
-def fake_main(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(overhead, "get_spark", lambda warehouse: FakeSpark())
+def fake_main(monkeypatch: pytest.MonkeyPatch, work: Path) -> FakeSpark:
+    spark = FakeSpark(work)
+    monkeypatch.setattr(overhead, "get_spark", lambda warehouse: spark)
     monkeypatch.setattr(overhead, "machine_line", lambda spark: "a machine")
     monkeypatch.setattr(overhead, "interpreter_ms", lambda: 1.25)
+    return spark
 
 
 def test_main_prints_the_table(
@@ -182,7 +192,7 @@ def test_main_prints_the_table(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    fake_main(monkeypatch)
+    spark = fake_main(monkeypatch, tmp_path)
     timed(monkeypatch, True)
     arguments = ["--months", "2", "--runs", "1", "--work", str(tmp_path)]
     assert overhead.main(arguments) == 0
@@ -190,6 +200,7 @@ def test_main_prints_the_table(
     assert "machine: a machine\nmonths 2, batches 2, seed 42, timed runs 1\n" in out
     assert "| pipeline | 2.00 | 3.00 |\n| direct | 1.00 | 2.00 |\n" in out
     assert "empty steps: 1.25 ms per run (median of 100)" in out
+    assert spark.stopped == [1]
     assert list(tmp_path.iterdir()) == []
 
 
@@ -198,12 +209,29 @@ def test_main_exits_1_when_the_tables_differ(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    fake_main(monkeypatch)
+    spark = fake_main(monkeypatch, tmp_path)
     timed(monkeypatch, False)
     assert overhead.main(["--months", "1", "--work", str(tmp_path)]) == 1
     found = capsys.readouterr()
     assert "silver or gold differs between pipeline and direct calls" in found.err
     assert "|" not in found.out
+    assert spark.stopped == [1]
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_spark_is_stopped_when_a_run_breaks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spark = fake_main(monkeypatch, tmp_path)
+
+    def broken(*args: object) -> None:
+        raise ValueError("planted")
+
+    monkeypatch.setattr(overhead, "measure", broken)
+    with pytest.raises(ValueError, match="planted"):
+        overhead.main(["--months", "1", "--work", str(tmp_path)])
+    assert spark.stopped == [1]
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_a_missing_work_folder_is_refused_before_any_run(

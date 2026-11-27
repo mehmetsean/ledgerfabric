@@ -4,9 +4,10 @@ import re
 import subprocess
 import tomllib
 import unicodedata
-from importlib.metadata import requires, version
+from importlib.metadata import PackageNotFoundError, requires, version
 from pathlib import Path
 
+import list_licenses
 import pytest
 from list_licenses import NAMES, license_of, needed_by
 
@@ -135,8 +136,8 @@ def listed_under(heading: str) -> list[tuple[str, str]]:
 def test_the_notices_list_every_package_the_dependencies_need() -> None:
     runtime = list(PINS)
     dev = [name for name in NAMES if name not in PINS]
-    first = needed_by(runtime)
-    second = sorted(set(needed_by(dev)) - set(first))
+    first = needed_by(runtime)[0]
+    second = sorted(set(needed_by(dev)[0]) - set(first))
     groups = [
         ("Packages the runtime dependencies need", first),
         ("Packages the dev tools need", second),
@@ -145,6 +146,57 @@ def test_the_notices_list_every_package_the_dependencies_need() -> None:
         assert names
         expected = [(name, license_of(name)) for name in names]
         assert listed_under(heading) == expected, heading
+
+
+GRAPH = {
+    "root-a": [
+        "child>=1",
+        'only-extra; extra == "dev"',
+        'other-extra ; python_version > "3" and extra == "x"',
+        "Under_Score",
+    ],
+    "root-b": ["child", 'gone-package; sys_platform == "win32"'],
+    "child": ["grandchild (>=2)"],
+    "grandchild": ["child", "root-a"],
+    "under-score": [],
+}
+
+
+def fake_graph(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake(name: str) -> list[str] | None:
+        if name not in GRAPH:
+            raise PackageNotFoundError(name)
+        return GRAPH[name] or None
+
+    monkeypatch.setattr(list_licenses, "requires", fake)
+
+
+def test_needed_packages_of_a_hand_made_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_graph(monkeypatch)
+    found, missing = needed_by(["Root_A", "root-b"])
+    assert found == ["child", "grandchild", "under-score"]
+    assert missing == ["gone-package"]
+    assert needed_by(["absent"]) == ([], ["absent"])
+
+
+def test_the_license_list_prints_what_is_not_installed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_graph(monkeypatch)
+    monkeypatch.setattr(list_licenses, "NAMES", ["root-b", "absent"])
+    monkeypatch.setattr(list_licenses, "license_of", lambda name: "MIT")
+    list_licenses.main()
+    assert capsys.readouterr().out.splitlines() == [
+        "root-b MIT",
+        "child MIT",
+        "grandchild MIT",
+        "root-a MIT",
+        "under-score MIT",
+        "absent not installed, license not read",
+        "gone-package not installed, license not read",
+    ]
 
 
 def test_the_notices_name_every_ci_action() -> None:

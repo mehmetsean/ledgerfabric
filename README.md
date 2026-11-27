@@ -11,7 +11,7 @@ Status: early build. Built today:
 - Pipeline: the validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`.
 - Operations: ten data quality checks run by `nb_quality` as a pipeline step (`ledgerfabric.quality`), `OPTIMIZE` and `VACUUM` run by `nb_maintenance` (`ledgerfabric.maintenance`), workspace role assignment and OneLake data access role files for the REST API with a shape check (`ledgerfabric.security`, `security/`), row level security SQL (not run) and a summary script over local run records (`ledgerfabric.monitor`, `scripts/monitor.py`). See [docs/operations.md](docs/operations.md).
 - Checks: the item folder checker (`ledgerfabric.items`), the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, a benchmark script with a full reload baseline and a second script that times the pipeline interpreter against direct notebook calls.
-- Numbers: `scripts/reproduce_readme.py` checks the numbers in this file and in [docs/benchmark.md](docs/benchmark.md).
+- Numbers: `scripts/reproduce_readme.py` checks the numbers in this file and in [docs/benchmark.md](docs/benchmark.md), apart from a short list of exempt phrases.
 
 Everything else is planned, including deploy as code and a proof script for a real Fabric workspace. The planned design is in [docs/spec.md](docs/spec.md).
 
@@ -19,9 +19,9 @@ Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 
 ## Numbers
 
-Check them with `python scripts/reproduce_readme.py --check` (also `make numbers`, a part of `make all`). It exits 1 if a number differs, with a line for each mismatch. Counts are computed again from the code, the files in the repo and the synthbiz CSV files. Timing values are not measured again: they are compared with [benchmarks/measured.json](benchmarks/measured.json), a record of hand runs. A short list of fixed phrases (list markers, exit codes, example values) is exempt, each with its reason in the script, and so are the file paths of decision records that exist.
+Check them with `make numbers` (a part of `make all`) or `.venv/bin/python scripts/reproduce_readme.py --check`. It exits 1 if a number differs. It prints at most 40 mismatch lines and then a count of the rest. Data counts and repo counts are computed again from the code, the files in the repo and the synthbiz CSV files. Delta file counts, load averages, dates, commits, the machine line and run settings of the timing runs are only compared with [benchmarks/measured.json](benchmarks/measured.json), a record of hand runs. Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. A short list of fixed phrases (list markers, exit codes, example values) is exempt, each with its reason in the script, and so are the file paths of decision records that exist.
 
-Synthetic data, seed 42, 12 months, computed from the CSV files with the Python standard library, without Spark. The planted rows follow the rule of the batch splitter: 2 replayed rows and 1 amended row per batch after the first. `tests/test_numbers_spark.py` runs the notebooks on the same data and compares the Spark results with these values.
+Synthetic data, seed 42, 12 months, computed from the CSV files with the Python standard library, without Spark. The planted counts come from the answer key of the batch splitter: 2 replayed rows and 1 amended row per batch after the first. `tests/test_numbers_spark.py` runs the notebooks on the same data and compares these with the Spark results: the batch count, the bronze and silver row totals, the gold row counts, and the trial balance sums and balanced periods. It does not compare the input CSV rows or the replayed and amended counts directly.
 
 | synthetic data | value |
 | --- | --- |
@@ -46,16 +46,19 @@ Synthetic data, seed 42, 12 months, computed from the CSV files with the Python 
 | T-SQL lint rules | 10 |
 | load orders in the order test | 6 |
 
-In the recorded run, made while other work ran on the machine, at 12 months the merge was slower than the full reload over the whole sequence and slower than it on the last batch. The timing tables are in [docs/benchmark.md](docs/benchmark.md).
+In the recorded run, made while other work ran on the machine, at 12 months the merge was slower than the full reload over the whole sequence and slower than the full reload on the last batch. The timing tables are in [docs/benchmark.md](docs/benchmark.md).
 
 ## What ran locally
 
 - Nothing has run on Microsoft Fabric.
-- On this Mac (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check, the number check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the notebooks run through the shim. On synthetic data (seed 42, 3 months) row counts and totals of the three batch notebooks, and the rows of the stream table, are compared with values read straight from the CSV files. Each quality check passes on that data and fails on a table broken on purpose (`tests/test_quality.py`), and the maintenance notebook is run on small Delta tables (`tests/test_maintenance.py`).
+- On a local machine (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check, the number check and the tests, through `make all`.
+- The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the notebooks run through the shim.
+- On synthetic data (seed 42, 3 months) row counts and totals of the three batch notebooks, and the rows of the stream table, are compared with values read straight from the CSV files.
+- Each quality check passes on that data and fails on a table broken on purpose (`tests/test_quality.py`), and the maintenance notebook is run on small Delta tables (`tests/test_maintenance.py`).
 - The notebooks have not run on Fabric. The silver, gold, stream, quality and maintenance notebooks import the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
 - The Warehouse files have not run on Fabric or on any T-SQL engine. The tests lint and parse every `.sql` file and run the SELECT statements of the load procedure in DuckDB on the gold tables: the fact results equal gold, and the dimension results equal values derived in Python.
 - No KQL has run on any engine. The tests check the structure of the KQL files and compare the DuckDB twin of the queryset numbers with sums read from the CSV file.
-- The merge against full reload equality check runs in the tests (3 months) and by hand with `python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ.
+- The merge against full reload equality check runs in the tests (3 months) and by hand with `.venv/bin/python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ.
 
 ## Ran locally and not run
 
@@ -84,7 +87,7 @@ In the recorded run, made while other work ran on the machine, at 12 months the 
 - Workspace role assignment requests: not run
 - OneLake data access roles request: not run
 
-The same table is on the demo pages. The pipeline definition is described in [docs/pipeline.md](docs/pipeline.md), the Warehouse layer in [docs/warehouse.md](docs/warehouse.md), the real time layer in [docs/realtime.md](docs/realtime.md) and the operations files in [docs/operations.md](docs/operations.md). The stream is not a step of the pipeline or of `make demo`.
+The same list is on the demo pages, as a table. The pipeline definition is described in [docs/pipeline.md](docs/pipeline.md), the Warehouse layer in [docs/warehouse.md](docs/warehouse.md), the real time layer in [docs/realtime.md](docs/realtime.md) and the operations files in [docs/operations.md](docs/operations.md). The stream is not a step of the pipeline or of `make demo`.
 
 ## Check what exists today
 
@@ -107,7 +110,7 @@ mkdir -p out
 .venv/bin/python scripts/monitor.py out/runs.json
 ```
 
-The first script refuses a records file that exists, and one name for both the page and the records. Error messages in a records file may hold local paths or data values, so do not commit or share the file without reading it. The second exits with 0 when no step failed, 1 when a step failed and 2 when the file cannot be used.
+The first script refuses a records file that exists, and refuses the same name for the page and the records. Error messages in a records file may hold local paths or data values, so do not commit or share the file without reading it. The second exits with 0 when no step failed, 1 when a step failed and 2 when the file cannot be used.
 
 To check the item folders by hand: `.venv/bin/python -c "from pathlib import Path; from ledgerfabric.items import check_workspace; print(check_workspace(Path('workspace')))"` prints `[]`.
 
@@ -124,15 +127,22 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The open item facts `fct_ap_open` and `fct_ar_open` are reloaded in full, not by period, because they have no period column.
 - The bronze file hash and period scoped gold from the spec are not built.
 - Ties: the row hash breaks ties only inside one batch (the higher hash is kept). Across batches a higher sequence number with different content always wins, whatever the hash. Two loads with the same sequence number and different content keep the row loaded first. The baseline breaks ties inside a batch the same way.
-- In silver, values are checked by their types, and the key and the dates also by their form. An amount such as `12.5` or `12.5x` makes the cast fail and the merge of that table writes nothing (`tests/test_lakehouse.py::test_merge_rejects_a_malformed_amount`). An empty field is read as null and the merge stores it, also over a good value (`tests/test_lakehouse.py::test_an_empty_field_replaces_a_good_value_with_null`); the quality step counts a null in a date or amount column (`tests/test_quality.py`). `merge_silver` and the full reload baseline refuse a date that is not in the form `YYYY-MM-DD`, and a key that is null, empty or has white space at an end, before they write (`tests/test_lakehouse.py::test_merge_refuses_a_date_in_another_form`, `tests/test_lakehouse.py::test_merge_refuses_a_null_or_blank_key_and_a_replay_changes_nothing`, `tests/test_lakehouse.py::test_the_full_reload_refuses_a_blank_key_before_it_writes`, `tests/test_lakehouse.py::test_the_full_reload_checks_every_table_before_the_first_write`). `cast_strings` alone does not check the form: Spark reads `2025` as `2025-01-01` and drops trailing text such as `T` or a space and a word after the day (`tests/test_lakehouse.py::test_a_partial_date_is_read_as_the_first_day`). In gold, a null amount is left out of the sums, so a null payment counts as nothing paid, and an invoice with a null amount is not an open item (`tests/test_lakehouse.py::test_gold_open_items_edge_cases`). The batch file rules of the bronze load are in [docs/shim.md](docs/shim.md).
+- In silver (`ledgerfabric.lakehouse`), values are checked by their types, and the key and the dates also by their form. An amount such as `12.5` or `12.5x` makes the cast fail and the merge of that table writes nothing (`tests/test_lakehouse.py::test_merge_rejects_a_malformed_amount`).
+- In `ledgerfabric.lakehouse`, an empty field is read as null and the merge stores it, also over a good value (`tests/test_lakehouse.py::test_an_empty_field_replaces_a_good_value_with_null`).
+- The quality step (`ledgerfabric.quality`) counts a null in a date or amount column (`tests/test_quality.py`).
+- `merge_silver` and the full reload baseline (`benchmarks/baseline.py`) refuse a date that is not in the form `YYYY-MM-DD`, and a key that is null, empty or has white space at an end, before they write (`tests/test_lakehouse.py::test_merge_refuses_a_date_in_another_form`, `tests/test_lakehouse.py::test_merge_refuses_a_null_or_blank_key_and_a_replay_changes_nothing`, `tests/test_lakehouse.py::test_the_full_reload_refuses_a_blank_key_before_it_writes`, `tests/test_lakehouse.py::test_the_full_reload_checks_every_table_before_the_first_write`).
+- In `ledgerfabric.lakehouse`, `cast_strings` alone does not check the form: Spark reads `2025` as `2025-01-01` and drops trailing text such as `T` or a space and a word after the day (`tests/test_lakehouse.py::test_a_partial_date_is_read_as_the_first_day`).
+- In the gold build (`ledgerfabric.lakehouse`), a null amount is left out of the sums, so a null payment counts as nothing paid, and an invoice with a null amount is not an open item (`tests/test_lakehouse.py::test_gold_open_items_edge_cases`).
+- The batch file rules of the bronze load (`ledgerfabric.shim` runs the notebook) are in [docs/shim.md](docs/shim.md).
 - Open items: an invoice paid for more than its amount is dropped from the open items list, and a payment or receipt whose invoice id matches no invoice is ignored.
 - The order test loads all 6 orders of 3 batches, not larger sets.
 - The equality check compares the final state only, not the state after each batch.
 - The stream drops late events without keeping a copy, and which ones are dropped depends on how events are grouped into files. See [docs/realtime.md](docs/realtime.md) and [docs/adr/0010-streaming-in-spark.md](docs/adr/0010-streaming-in-spark.md).
 - The KQL check is not a parser: query operators, query column names and column types of the update policy function are not checked, and some valid forms are refused. The queryset file name and data source shape differ between Microsoft Learn pages, see [docs/realtime.md](docs/realtime.md) and [docs/adr/0009-kql-structure-check.md](docs/adr/0009-kql-structure-check.md).
 - The quality checks, the retention rule of the maintenance step and the row level security SQL have limits, see [docs/operations.md](docs/operations.md).
-- The timing record was made on this Mac only, while other work ran on it, so it says little about other machines and nothing about Microsoft Fabric. See [docs/benchmark.md](docs/benchmark.md).
+- The timing record was made on one machine while other work ran on it, so it says little about other machines and nothing about Microsoft Fabric. See [docs/benchmark.md](docs/benchmark.md).
 - The number check compares text. It does not judge whether a sentence around a number is right.
+- The number check looks only for digits and for the number words listed as `WORDS` and `MORE_WORDS` in `scripts/reproduce_readme.py`, as whole words. Other forms, such as hundreds, thousands, billion, tenfold, doubled, third, quarter, dozens, both, couple or a fraction sign, are not seen.
 - All data is synthetic. See [DATA.md](DATA.md).
 
 Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.

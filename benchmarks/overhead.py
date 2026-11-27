@@ -151,17 +151,20 @@ def main(argv: list[str]) -> int:
         batches, _ = split_batches(source, args.seed)
         start = os.getloadavg()
         spark = get_spark(work / "warehouse")
-        spark.sparkContext.setLogLevel("ERROR")
         try:
+            spark.sparkContext.setLogLevel("ERROR")
             results = measure(spark, work, batches, args.runs)
             empty = interpreter_ms()
+            end = os.getloadavg()
+            machine = machine_line(spark)
         except RunFailed as error:
             print(f"error: {error}", file=sys.stderr)
             return 1
-        end = os.getloadavg()
+        finally:
+            spark.stop()
         show(
             [
-                f"machine: {machine_line(spark)}",
+                f"machine: {machine}",
                 f"months {args.months}, batches {len(batches)}, seed {args.seed}, "
                 f"timed runs {args.runs}",
                 "load start " + " ".join(f"{v:.2f}" for v in start),
