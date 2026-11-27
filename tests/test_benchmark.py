@@ -83,6 +83,22 @@ def test_an_unusable_work_path_is_one_error_before_spark(
     assert "Traceback" not in err
 
 
+def test_a_work_folder_with_a_file_named_source_is_one_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def no_start(*args: object) -> None:
+        raise AssertionError("work started")
+
+    monkeypatch.setattr(run, "get_spark", no_start)
+    (tmp_path / "source").write_text("taken", encoding="utf-8")
+    with pytest.raises(SystemExit) as stop:
+        run.main(["--months", "1", "--work", str(tmp_path)])
+    assert stop.value.code == 2
+    assert run.WORK_ERROR in capsys.readouterr().err.splitlines()[-1]
+
+
 def test_the_work_probe_makes_the_folder_and_leaves_it_empty(tmp_path: Path) -> None:
     work = tmp_path / "new" / "work"
     assert run.can_write(work)

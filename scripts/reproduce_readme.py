@@ -59,7 +59,7 @@ ADR_PATH = re.compile(r"docs/adr/\d{4}-[a-z0-9-]+\.md")
 Record = dict[str, Any]
 Rule = tuple[Callable[[Any], bool], str]
 SHORTEST_NOTE = (
-    "The check refuses a recorded time of the merge comparison below "
+    "The check refuses a recorded merge or full reload time below "
     f"{MIN_SECONDS} second."
 )
 TIMING_NOTE = (

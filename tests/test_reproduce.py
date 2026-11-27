@@ -374,9 +374,7 @@ def test_a_far_wrong_rate_is_found_at_the_shortest_sequence() -> None:
 
 
 def test_both_pages_state_the_shortest_timing() -> None:
-    sentence = (
-        "The check refuses a recorded time of the merge comparison below 1 second."
-    )
+    sentence = "The check refuses a recorded merge or full reload time below 1 second."
     claims = rr.benchmark_claims(rr.parse_record(GOOD), {12: numbers(12, 100)})
     assert sentence in claims
     for name in PAGES:

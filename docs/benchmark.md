@@ -2,7 +2,7 @@
 
 Synthetic data only. Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.
 
-`.venv/bin/python scripts/reproduce_readme.py --check` checks the numbers on this page, apart from the exempt phrases listed with reasons in the script and the file paths of decision records that exist. Input row, batch and planted row counts are computed again from the synthbiz data. Delta file counts, run settings, dates, commits, the machine line and load averages are only compared with [benchmarks/measured.json](../benchmarks/measured.json). Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded time of the merge comparison below 1 second.
+`.venv/bin/python scripts/reproduce_readme.py --check` checks the numbers on this page, apart from the exempt phrases listed with reasons in the script and the file paths of decision records that exist. Input row, batch and planted row counts are computed again from the synthbiz data. Delta file counts, run settings, dates, commits, the machine line and load averages are only compared with [benchmarks/measured.json](../benchmarks/measured.json). Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded merge or full reload time below 1 second.
 
 The record was typed by hand:
 

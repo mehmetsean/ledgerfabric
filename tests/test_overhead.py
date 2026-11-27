@@ -261,7 +261,8 @@ def test_an_unusable_work_path_is_one_error_before_spark(
             overhead.main(["--months", "1", "--work", str(work)])
     assert stop.value.code == 2
     err = capsys.readouterr().err
-    assert "error: --work must be a folder that " in err.splitlines()[-1]
+    wanted = "can be written" if kind == "read only" else "exists"
+    assert f"error: --work must be a folder that {wanted}" in err.splitlines()[-1]
     assert "Traceback" not in err
 
 

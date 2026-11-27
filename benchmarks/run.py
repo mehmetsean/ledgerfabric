@@ -129,7 +129,10 @@ def main(argv: list[str]) -> int:
         parser.error(WORK_ERROR)
     work = args.work or Path(tempfile.mkdtemp())
     source = work / "source"
-    write_dataset(generate(Params(seed=args.seed, months=args.months)), source)
+    try:
+        write_dataset(generate(Params(seed=args.seed, months=args.months)), source)
+    except OSError:
+        parser.error(WORK_ERROR)
     batches, _ = split_batches(source, args.seed)
     specs = load_spec(ROOT / "config" / "tables.json")
     spark = get_spark(work / "warehouse")
