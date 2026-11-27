@@ -1,0 +1,546 @@
+import csv
+import inspect
+import math
+import re
+import sys
+import tempfile
+from collections import defaultdict
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import duckdb
+from synthbiz.generate import Params, generate
+from synthbiz.io import write_dataset
+
+from ledgerfabric import quality, tsql
+from ledgerfabric.batches import split_batches
+from ledgerfabric.env import JDK_MAJOR, PINS, PYTHON_MINOR
+from ledgerfabric.local import LAYERS
+from ledgerfabric.monitor import CleanParser, show
+from ledgerfabric.pipeline import PipelineError, clean, parse_json, read_file
+
+ROOT = Path(__file__).resolve().parent.parent
+README = "README.md"
+BENCH = "docs/benchmark.md"
+RECORD = "benchmarks/measured.json"
+FORMAT = "ledgerfabric-bench-1"
+SEED = 42
+MONTHS = 12
+LIMIT = 1_000_000_000
+MAX_MONTHS = 120
+MAX_PROBLEMS = 40
+METHODS = ("merge", "baseline")
+WAYS = ("pipeline", "direct")
+KEYS_AND_DATES = {
+    "journal_lines": ("line_id", "posting_date"),
+    "ar_invoices": ("invoice_id", "invoice_date"),
+    "ar_receipts": ("receipt_id", "receipt_date"),
+    "ap_invoices": ("invoice_id", "invoice_date"),
+    "ap_payments": ("payment_id", "payment_date"),
+}
+WORDS = (
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen "
+    "fourteen fifteen sixteen seventeen eighteen nineteen twenty"
+).split()
+MORE_WORDS = (
+    "thirty forty fifty sixty seventy eighty ninety hundred thousand million "
+    "half once twice single dozen"
+).split()
+NUMBER = re.compile(rf"\d+|\b(?:{'|'.join(WORDS + MORE_WORDS)})\b", re.IGNORECASE)
+ADR_PATH = re.compile(r"docs/adr/\d{4}-[a-z0-9-]+\.md")
+Record = dict[str, Any]
+Rule = tuple[Callable[[Any], bool], str]
+TIMING_NOTE = (
+    f"timing values are compared with {RECORD} "
+    "and are not measured again by this script"
+)
+
+EXEMPT: dict[str, dict[str, str]] = {
+    README: {
+        "one finance ledger flow": "article, not a count",
+        "1. Install:": "list marker",
+        "2. Run the checks:": "list marker",
+        "3. Run the whole flow": "list marker",
+        "4. Run the planted failure": "list marker",
+        "(it passes when the run exits with 1)": "exit code, tests/test_demo.py",
+        "one name for both": "article, not a count",
+        "exits with 0 when no step failed, 1 when a step failed and 2 when": (
+            "exit codes, tests/test_monitor.py"
+        ),
+        "only inside one batch": "rule wording, not a count",
+        "Two loads with the same sequence number": "rule wording, not a count",
+        "such as `12.5` or `12.5x`": "example values",
+        "reads `2025` as `2025-01-01`": (
+            "example, tests/test_lakehouse.py::test_a_partial_date_is_read_as"
+            "_the_first_day"
+        ),
+        "exits 1 if a number differs": "exit code, tests/test_reproduce.py",
+    },
+    BENCH: {
+        "exits 1 if they differ": "exit code, tests/test_benchmark.py",
+        "A ratio above 1 means": "meaning of a ratio",
+        "one warm up": "fixed by the loop in the benchmark scripts",
+        "One machine, one run of each command": "scope of the record",
+    },
+}
+
+
+class RecordError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class DataNumbers:
+    months: int
+    csv_rows: int
+    replays: int
+    amendments: int
+    bronze_rows: int
+    silver_rows: int
+    trial_rows: int
+    ar_open: int
+    ap_open: int
+    debits: int
+    credits: int
+    periods: int
+    balanced: int
+
+
+def read_rows(path: Path) -> list[dict[str, str]]:
+    with path.open(encoding="utf-8", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def open_count(invoices: list[dict[str, str]], paid: list[dict[str, str]]) -> int:
+    totals: dict[str, int] = defaultdict(int)
+    for row in paid:
+        totals[row["invoice_id"]] += int(row["amount_cents"])
+    return sum(int(r["amount_cents"]) > totals[r["invoice_id"]] for r in invoices)
+
+
+def data_numbers(folder: Path) -> DataNumbers:
+    tables = {name: read_rows(folder / f"{name}.csv") for name in KEYS_AND_DATES}
+    months = {
+        row[date][:7]
+        for name, (_, date) in KEYS_AND_DATES.items()
+        for row in tables[name]
+    }
+    silver = sum(
+        len({row[key] for row in tables[name]})
+        for name, (key, _) in KEYS_AND_DATES.items()
+    )
+    rows = sum(len(found) for found in tables.values())
+    sums: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    pairs = set()
+    for row in tables["journal_lines"]:
+        pairs.add((row["period"], row["account_id"]))
+        sums[row["period"]][0] += int(row["debit_cents"])
+        sums[row["period"]][1] += int(row["credit_cents"])
+    replays = 2 * (len(months) - 1)
+    amendments = len(months) - 1
+    return DataNumbers(
+        months=len(months),
+        csv_rows=rows,
+        replays=replays,
+        amendments=amendments,
+        bronze_rows=rows + replays + amendments,
+        silver_rows=silver,
+        trial_rows=len(pairs),
+        ar_open=open_count(tables["ar_invoices"], tables["ar_receipts"]),
+        ap_open=open_count(tables["ap_invoices"], tables["ap_payments"]),
+        debits=sum(debit for debit, _ in sums.values()),
+        credits=sum(credit for _, credit in sums.values()),
+        periods=len(sums),
+        balanced=sum(debit == credit for debit, credit in sums.values()),
+    )
+
+
+def synthetic_numbers(seed: int, months: int) -> DataNumbers:
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / "source"
+        write_dataset(generate(Params(seed=seed, months=months)), source)
+        return data_numbers(source)
+
+
+def need(ok: bool, message: str) -> None:
+    if not ok:
+        raise RecordError(f"{RECORD}: {message}")
+
+
+def is_count(value: Any) -> bool:
+    return type(value) is int and 0 < value <= LIMIT
+
+
+def is_amount(value: Any) -> bool:
+    return type(value) in (int, float) and 0 < value <= LIMIT
+
+
+def text_like(pattern: str) -> Rule:
+    def fits(value: Any) -> bool:
+        return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+    return fits, "has the wrong form"
+
+
+COUNT = (is_count, f"must be a whole number from 1 to {LIMIT}")
+AMOUNT = (is_amount, f"must be a number above 0 and at most {LIMIT}")
+MONTH = (
+    lambda v: is_count(v) and v <= MAX_MONTHS,
+    f"must be a whole number from 1 to {MAX_MONTHS}",
+)
+LOADS = (
+    lambda v: isinstance(v, list) and len(v) == 3 and all(map(is_amount, v)),
+    "must list three numbers above 0",
+)
+COMMIT = text_like(r"[0-9a-f]{7,40}")
+WAY = {"last_batch_s": AMOUNT, "sequence_s": AMOUNT}
+TIMING = {**WAY, "input_rows_per_s": COUNT, "delta_files": COUNT}
+LOAD = {"load_start": LOADS, "load_end": LOADS}
+SIZE = {"months": MONTH, "batches": COUNT, **LOAD, "merge": TIMING, "baseline": TIMING}
+OVERHEAD = {
+    "commit": COMMIT,
+    "months": MONTH,
+    "seed": COUNT,
+    "runs": COUNT,
+    **LOAD,
+    "pipeline": WAY,
+    "direct": WAY,
+    "interpreter_ms": AMOUNT,
+}
+SHAPE = {
+    "format": text_like(re.escape(FORMAT)),
+    "date": text_like(r"[0-9]{4}-[0-9]{2}-[0-9]{2}"),
+    "machine": text_like(r"[A-Za-z0-9 ,._()\[\]-]{1,200}"),
+    "commit": COMMIT,
+    "seed": COUNT,
+    "runs": COUNT,
+    "sizes": [SIZE],
+    "overhead": OVERHEAD,
+}
+
+
+def check_shape(value: Any, shape: Any, where: str) -> None:
+    if isinstance(shape, dict):
+        need(
+            isinstance(value, dict) and sorted(value) == sorted(shape),
+            f"{where} must be an object with the keys {', '.join(shape)}",
+        )
+        for key, inner in shape.items():
+            check_shape(value[key], inner, f"{where}.{key}")
+    elif isinstance(shape, list):
+        need(isinstance(value, list) and len(value) > 0, f"{where} must be a list")
+        for index, item in enumerate(value):
+            check_shape(item, shape[0], f"{where}.{index}")
+    else:
+        fits, message = shape
+        need(fits(value), f"{where} {message}")
+
+
+def parse_record(value: Any) -> Record:
+    check_shape(value, SHAPE, "record")
+    found: Record = value
+    months = [item["months"] for item in found["sizes"]]
+    need(months == sorted(set(months)), "sizes must have rising, distinct months")
+    return found
+
+
+def load_record(path: Path) -> Record:
+    try:
+        value = parse_json(read_file(path, RECORD), RECORD)
+    except PipelineError as error:
+        raise RecordError(str(error)) from error
+    return parse_record(value)
+
+
+def record_problems(record: Record, data: dict[int, DataNumbers]) -> list[str]:
+    problems = []
+    for item in record["sizes"]:
+        found = data[item["months"]]
+        where = f"{RECORD}: {item['months']} months"
+        if item["batches"] != found.months:
+            problems.append(
+                f"{where}: batches is {item['batches']}, the data has {found.months}"
+            )
+        for method in METHODS:
+            seconds = item[method]["sequence_s"]
+            rate = found.bronze_rows / seconds
+            slack = 0.5 + rate * 0.006 / seconds
+            if abs(item[method]["input_rows_per_s"] - rate) > slack:
+                problems.append(
+                    f"{where}: {method} input_rows_per_s is "
+                    f"{item[method]['input_rows_per_s']}, {found.bronze_rows} rows "
+                    f"in {seconds:.2f} s give {rate:.0f}"
+                )
+    timed = [(m, item[m]) for item in record["sizes"] for m in METHODS]
+    timed += [(way, record["overhead"][way]) for way in WAYS]
+    for name, found_times in timed:
+        if found_times["last_batch_s"] > found_times["sequence_s"]:
+            problems.append(f"{RECORD}: {name} last batch is above the sequence")
+    return problems
+
+
+def test_value(root: Path, name: str, pattern: str) -> int:
+    text = (root / name).read_text(encoding="utf-8")
+    match = re.search(pattern, text, re.MULTILINE)
+    if match is None:
+        raise RecordError(f"{name} has no line like {pattern}")
+    return int(match.group(1))
+
+
+def number_word(value: int) -> str:
+    return WORDS[value] if value < len(WORDS) else str(value)
+
+
+def plant_defaults() -> tuple[int, int]:
+    found = inspect.signature(split_batches).parameters
+    return found["replays"].default, found["amends"].default
+
+
+def table(head: str, rows: list[tuple[str, object]]) -> str:
+    lines = [f"| {head} |", "| --- | --- |"]
+    lines += [f"| {label} | {value} |" for label, value in rows]
+    return "\n".join(lines)
+
+
+def data_table(data: DataNumbers) -> str:
+    return table(
+        "synthetic data | value",
+        [
+            ("monthly batches", data.months),
+            ("input CSV rows in five tables", data.csv_rows),
+            ("planted replayed rows", data.replays),
+            ("planted amended rows", data.amendments),
+            ("bronze rows", data.bronze_rows),
+            ("silver rows", data.silver_rows),
+            ("`gold_trial_balance` rows", data.trial_rows),
+            ("`gold_ar_open_items` rows", data.ar_open),
+            ("`gold_ap_open_items` rows", data.ap_open),
+            ("trial balance debits in cents", data.debits),
+            ("trial balance credits in cents", data.credits),
+            (
+                "periods where debits equal credits",
+                f"{data.balanced} of {data.periods}",
+            ),
+        ],
+    )
+
+
+def compare(first: float, second: float) -> str:
+    if first == second:
+        return "equal to"
+    return "slower than" if first > second else "faster than"
+
+
+def timing_sentence(record: Record) -> str:
+    parts = []
+    for item in record["sizes"]:
+        merge, full = item["merge"], item["baseline"]
+        whole = compare(merge["sequence_s"], full["sequence_s"])
+        last = compare(merge["last_batch_s"], full["last_batch_s"])
+        parts.append(
+            f"at {item['months']} months the merge was {whole} the full reload over "
+            f"the whole sequence and {last} it on the last batch"
+        )
+    return f"In the recorded run, {'; '.join(parts)}."
+
+
+def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
+    items = len(list((root / "workspace").glob("*/.platform")))
+    tables = len(list(root.glob("workspace/*.Warehouse/dw/Tables/*.sql")))
+    checks = len(quality.CHECK_NAMES)
+    rules = len(tsql.RULE_NAMES)
+    fixture = test_value(root, "tests/conftest.py", r"Params\(seed=42, months=(\d+)\)")
+    orders = test_value(root, "tests/test_properties.py", r"^COUNT = (\d+)$")
+    python = ".".join(str(part) for part in PYTHON_MINOR)
+    stack = f"Python {python}, JDK {JDK_MAJOR}"
+    pins = f"pyspark {PINS['pyspark']}, delta-spark {PINS['delta-spark']}"
+    row = duckdb.connect().execute("select 7 / 2").fetchone()
+    duck = row[0] if row else None
+    replays, amends = plant_defaults()
+    return [
+        f"{number_word(items).capitalize()} items in `workspace/`",
+        f"DDL for {tables} tables",
+        f"{number_word(checks)} data quality checks",
+        f"({stack}, {pins}, including a Delta MERGE)",
+        f"On this Mac ({stack}, Spark in local mode)",
+        f"On synthetic data (seed {SEED}, {fixture} months)",
+        f"of the {number_word(len(LAYERS))} batch notebooks",
+        f"runs in the tests ({fixture} months)",
+        f"by hand with `python benchmarks/run.py --months {MONTHS} --equality-only`",
+        "which exits 1 if silver or gold differ.",
+        f"JDK {JDK_MAJOR} must be on the PATH",
+        f"To check merge against full reload on {MONTHS} months of synthetic data: "
+        f"`.venv/bin/python benchmarks/run.py --months {MONTHS} --equality-only`",
+        f"The local Delta version is {PINS['delta-spark']},",
+        f"`7 / 2` is {7 // 2} in T-SQL and {duck} in DuckDB",
+        f"text scan with {rules} rules",
+        f"all {math.factorial(orders)} orders of {orders} batches",
+        f"Synthetic data, seed {SEED}, {MONTHS} months",
+        data_table(data),
+        f"{replays} replayed rows and {amends} amended row per batch after the first",
+        table(
+            "in the repo | count",
+            [
+                ("items in `workspace/`", items),
+                ("Warehouse tables", tables),
+                ("data quality checks", checks),
+                ("T-SQL lint rules", rules),
+                ("load orders in the order test", math.factorial(orders)),
+            ],
+        ),
+        timing_sentence(record),
+    ]
+
+
+def load_text(item: dict[str, Any]) -> str:
+    start, end = (
+        " ".join(f"{value:.2f}" for value in item[name])
+        for name in ("load_start", "load_end")
+    )
+    return f"Load average (1, 5 and 15 minutes) at the start {start}, at the end {end}."
+
+
+def size_block(item: dict[str, Any], data: DataNumbers) -> str:
+    months = item["months"]
+    lines = [
+        f"### {months} months",
+        "",
+        f"Command: `python benchmarks/run.py --months {months}`. "
+        f"{item['batches']} batches, {data.bronze_rows} input rows with the planted "
+        f"rows. {load_text(item)}",
+        "",
+        "| method | last batch s | whole sequence s | input rows per s | delta files |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for method in METHODS:
+        run = item[method]
+        lines.append(
+            f"| {method} | {run['last_batch_s']:.2f} | {run['sequence_s']:.2f} "
+            f"| {run['input_rows_per_s']} | {run['delta_files']} |"
+        )
+    whole, last = (
+        item["merge"][key] / item["baseline"][key]
+        for key in ("sequence_s", "last_batch_s")
+    )
+    lines += [
+        "",
+        f"Merge time divided by full reload time: {whole:.2f} over the whole "
+        f"sequence, {last:.2f} on the last batch.",
+    ]
+    return "\n".join(lines)
+
+
+def overhead_block(item: dict[str, Any]) -> str:
+    lines = [
+        f"Command: `python benchmarks/overhead.py --months {item['months']}`. "
+        f"Measured with the code of commit {item['commit']}, seed {item['seed']}, "
+        f"the median of {item['runs']} timed runs. {load_text(item)}",
+        "",
+        "| way | last batch s | whole sequence s |",
+        "| --- | --- | --- |",
+    ]
+    for name in WAYS:
+        timed = item[name]
+        lines.append(
+            f"| {name} | {timed['last_batch_s']:.2f} | {timed['sequence_s']:.2f} |"
+        )
+    pipeline, direct = (item[name]["sequence_s"] for name in WAYS)
+    lines += [
+        "",
+        "Pipeline time divided by direct time over the whole sequence: "
+        f"{pipeline / direct:.2f} (difference {pipeline - direct:.2f} s). The "
+        "interpreter alone, with steps that do nothing: "
+        f"{item['interpreter_ms']:.2f} ms per pipeline run.",
+    ]
+    return "\n".join(lines)
+
+
+def benchmark_claims(record: Record, data: dict[int, DataNumbers]) -> list[str]:
+    replays, amends = plant_defaults()
+    claims = [
+        f"Measured on {record['date']} with the code of commit {record['commit']}: "
+        f"seed {record['seed']}, one warm up and {record['runs']} timed runs per "
+        "method, the median of the timed runs.",
+        f"Machine: {record['machine']}.",
+        f"{replays} planted replays and {amends} planted amendment per batch after "
+        "the first",
+    ]
+    sizes = record["sizes"]
+    claims += [size_block(item, data[item["months"]]) for item in sizes]
+    claims.append(overhead_block(record["overhead"]))
+    if MAX_MONTHS not in [item["months"] for item in sizes]:
+        claims.append(f"The {MAX_MONTHS} month input was not run.")
+    return claims
+
+
+def check_text(root: Path, name: str, text: str, claims: list[str]) -> list[str]:
+    problems = []
+    phrases = [*claims, *EXEMPT[name]]
+    rest = text
+    for phrase in sorted(phrases, key=len, reverse=True):
+        found = rest.count(phrase)
+        if found != 1:
+            problems.append(
+                f"{name}: expected once, found {found} times: {clean(phrase, 600)}"
+            )
+        rest = rest.replace(phrase, " | ")
+    rest = ADR_PATH.sub(
+        lambda m: " " if (root / m.group()).is_file() else m.group(), rest
+    )
+    for line in rest.split("\n"):
+        for match in NUMBER.finditer(line):
+            problems.append(
+                f"{name}: unchecked number {clean(match.group())} in: "
+                f"{clean(line.strip(), 160)}"
+            )
+    return problems
+
+
+def all_claims(root: Path) -> tuple[dict[str, list[str]], list[str]]:
+    record = load_record(root / RECORD)
+    months = [item["months"] for item in record["sizes"]]
+    data = {m: synthetic_numbers(record["seed"], m) for m in months}
+    first = synthetic_numbers(SEED, MONTHS)
+    claims = {
+        README: readme_claims(root, record, first),
+        BENCH: benchmark_claims(record, data),
+    }
+    return claims, record_problems(record, data)
+
+
+def check(root: Path) -> tuple[int, list[str]]:
+    claims, problems = all_claims(root)
+    for name, found in claims.items():
+        text = (root / name).read_text(encoding="utf-8")
+        problems += check_text(root, name, text, found)
+    return sum(len(found) for found in claims.values()), problems
+
+
+def main(argv: list[str], root: Path = ROOT) -> int:
+    parser = CleanParser(description="Rebuild the numbers of README and benchmark page")
+    parser.add_argument("--check", action="store_true", help="compare with the pages")
+    args = parser.parse_args(argv)
+    try:
+        if not args.check:
+            claims, _ = all_claims(root)
+            blocks = [f"== {n}\n" + "\n\n".join(c) for n, c in claims.items()]
+            show([*blocks, TIMING_NOTE])
+            return 0
+        total, problems = check(root)
+    except (RecordError, OSError, UnicodeDecodeError) as error:
+        print(f"error: {clean(error, 400)}", file=sys.stderr)
+        return 1
+    if problems:
+        shown = [f"mismatch: {line}" for line in problems[:MAX_PROBLEMS]]
+        if len(problems) > MAX_PROBLEMS:
+            shown.append(f"and {len(problems) - MAX_PROBLEMS} more")
+        show([*shown, TIMING_NOTE])
+        return 1
+    show([f"ok: {total} statements match {README} and {BENCH}", TIMING_NOTE])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
