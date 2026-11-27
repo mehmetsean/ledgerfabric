@@ -27,6 +27,9 @@ from ledgerfabric.shim import get_spark
 ROOT = Path(__file__).resolve().parent.parent
 GOLD = ["gold_trial_balance", "gold_ar_open_items", "gold_ap_open_items"]
 WORK_ERROR = "--work must be a folder that can be written"
+USED_ERROR = (
+    "--work is already used: its source entry must be missing or an empty folder"
+)
 
 
 def make_bronze(
@@ -132,8 +135,11 @@ def main(argv: list[str]) -> int:
     source = work / "source"
     try:
         write_dataset(generate(Params(seed=args.seed, months=args.months)), source)
+    except FileExistsError:
+        parser.error(USED_ERROR)
     except OSError as error:
-        parser.error(f"--work cannot take the data: {clean(error, 400)}")
+        reason = clean(error.strerror or error, 100)
+        parser.error(f"--work cannot take the data: {reason}")
     batches, _ = split_batches(source, args.seed)
     specs = load_spec(ROOT / "config" / "tables.json")
     spark = get_spark(work / "warehouse")

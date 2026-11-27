@@ -83,40 +83,89 @@ def test_an_unusable_work_path_is_one_error_before_spark(
     assert "Traceback" not in err
 
 
-def test_a_work_folder_with_a_file_named_source_is_one_error(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    def no_start(*args: object) -> None:
-        raise AssertionError("work started")
-
-    monkeypatch.setattr(run, "get_spark", no_start)
-    (tmp_path / "source").write_text("taken", encoding="utf-8")
+def failed_run(work: Path, capsys: pytest.CaptureFixture[str]) -> str:
     with pytest.raises(SystemExit) as stop:
-        run.main(["--months", "1", "--work", str(tmp_path)])
+        run.main(["--months", "1", "--work", str(work)])
     assert stop.value.code == 2
-    last = capsys.readouterr().err.splitlines()[-1]
-    assert "error: --work cannot take the data: " in last
+    err = capsys.readouterr().err
+    assert "Traceback" not in err
+    assert "--force" not in err
+    return err
 
 
-def test_a_used_work_folder_is_reported_as_not_empty(
+def long_folder(base: Path) -> Path:
+    return base / ("a" * 200) / ("b" * 200)
+
+
+@pytest.mark.parametrize("long", [False, True])
+@pytest.mark.parametrize("taken", ["used folder", "file", "broken link"])
+def test_a_taken_source_entry_is_reported_with_the_reason(
+    taken: str,
+    long: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    def no_start(*args: object) -> None:
-        raise AssertionError("work started")
+    monkeypatch.setattr(run, "get_spark", no_start)
+    work = long_folder(tmp_path) if long else tmp_path
+    work.mkdir(parents=True, exist_ok=True)
+    source = work / "source"
+    if taken == "used folder":
+        source.mkdir()
+        (source / "old.csv").write_text("old", encoding="utf-8")
+    elif taken == "file":
+        source.write_text("taken", encoding="utf-8")
+    else:
+        source.symlink_to(work / "gone" / "gone")
+    err = failed_run(work, capsys)
+    assert err.splitlines()[-1].endswith(
+        "error: --work is already used: "
+        "its source entry must be missing or an empty folder"
+    )
+    assert str(work) not in err
+
+
+@pytest.mark.parametrize(
+    ("raised", "reason"),
+    [
+        (OSError(28, "No space left on device", "p" * 400), "No space left on device"),
+        (OSError("bad\x1bdisk"), "bad\\x1bdisk"),
+        (OSError("d" * 400), "d" * 100 + "..."),
+    ],
+)
+def test_another_write_failure_gives_a_short_reason(
+    raised: OSError,
+    reason: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def broken(*args: object) -> None:
+        raise raised
 
     monkeypatch.setattr(run, "get_spark", no_start)
+    monkeypatch.setattr(run, "write_dataset", broken)
+    work = long_folder(tmp_path)
+    err = failed_run(work, capsys)
+    last = err.splitlines()[-1]
+    assert last.endswith(f"error: --work cannot take the data: {reason}")
+    assert "p" * 400 not in err
+
+
+def test_an_empty_source_folder_is_used(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Reached(Exception):
+        pass
+
+    def reached(*args: object) -> None:
+        raise Reached
+
+    monkeypatch.setattr(run, "get_spark", reached)
     (tmp_path / "source").mkdir()
-    (tmp_path / "source" / "old.csv").write_text("old", encoding="utf-8")
-    with pytest.raises(SystemExit) as stop:
+    with pytest.raises(Reached):
         run.main(["--months", "1", "--work", str(tmp_path)])
-    assert stop.value.code == 2
-    last = capsys.readouterr().err.splitlines()[-1]
-    assert "not empty" in last
-    assert "can be written" not in last
+    assert (tmp_path / "source" / "manifest.json").is_file()
 
 
 def test_the_work_probe_makes_the_folder_and_leaves_it_empty(tmp_path: Path) -> None:
