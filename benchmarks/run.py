@@ -21,10 +21,15 @@ from ledgerfabric.lakehouse import (
     rows_to_frame,
 )
 from ledgerfabric.monitor import CleanParser
+from ledgerfabric.pipeline import clean
 from ledgerfabric.shim import get_spark
 
 ROOT = Path(__file__).resolve().parent.parent
 GOLD = ["gold_trial_balance", "gold_ar_open_items", "gold_ap_open_items"]
+WORK_ERROR = "--work must be a folder that can be written"
+USED_ERROR = (
+    "--work is already used: its source entry must be missing or an empty folder"
+)
 
 
 def make_bronze(
@@ -107,6 +112,15 @@ def machine_line(spark: SparkSession) -> str:
     )
 
 
+def can_write(folder: Path) -> bool:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def main(argv: list[str]) -> int:
     parser = CleanParser()
     parser.add_argument("--months", type=int, default=12)
@@ -115,10 +129,17 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--equality-only", action="store_true")
     parser.add_argument("--work", type=Path, default=None)
     args = parser.parse_args(argv)
+    if args.work is not None and not can_write(args.work):
+        parser.error(WORK_ERROR)
     work = args.work or Path(tempfile.mkdtemp())
-    work.mkdir(parents=True, exist_ok=True)
     source = work / "source"
-    write_dataset(generate(Params(seed=args.seed, months=args.months)), source)
+    try:
+        write_dataset(generate(Params(seed=args.seed, months=args.months)), source)
+    except FileExistsError:
+        parser.error(USED_ERROR)
+    except OSError as error:
+        reason = clean(error.strerror or error, 100)
+        parser.error(f"--work cannot take the data: {reason}")
     batches, _ = split_batches(source, args.seed)
     specs = load_spec(ROOT / "config" / "tables.json")
     spark = get_spark(work / "warehouse")

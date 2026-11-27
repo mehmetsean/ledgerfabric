@@ -29,6 +29,7 @@ FORMAT = "ledgerfabric-bench-1"
 SEED = 42
 MONTHS = 12
 LIMIT = 1_000_000_000
+MIN_SECONDS = 1
 MAX_MONTHS = 120
 PLANNED_MONTHS = (36, 120)
 MAX_PROBLEMS = 40
@@ -49,10 +50,18 @@ MORE_WORDS = (
     "thirty forty fifty sixty seventy eighty ninety hundred thousand million "
     "half once twice single dozen"
 ).split()
-NUMBER = re.compile(rf"\d+|\b(?:{'|'.join(WORDS + MORE_WORDS)})\b", re.IGNORECASE)
+LETTER = r"[^\W\d_]"
+NUMBER = re.compile(
+    rf"\d+|(?<!{LETTER})(?:{'|'.join(WORDS + MORE_WORDS)})(?!{LETTER})",
+    re.IGNORECASE,
+)
 ADR_PATH = re.compile(r"docs/adr/\d{4}-[a-z0-9-]+\.md")
 Record = dict[str, Any]
 Rule = tuple[Callable[[Any], bool], str]
+SHORTEST_NOTE = (
+    "The check refuses a recorded merge or full reload time below "
+    f"{MIN_SECONDS} second."
+)
 TIMING_NOTE = (
     f"timing values are checked only for consistency with {RECORD} "
     "(rates against seconds, last batch not above sequence); nothing reruns them"
@@ -176,6 +185,10 @@ def is_amount(value: Any) -> bool:
     return type(value) in (int, float) and 0 < value <= LIMIT
 
 
+def is_duration(value: Any) -> bool:
+    return is_amount(value) and value >= MIN_SECONDS
+
+
 def text_like(pattern: str) -> Rule:
     def fits(value: Any) -> bool:
         return isinstance(value, str) and re.fullmatch(pattern, value) is not None
@@ -185,6 +198,7 @@ def text_like(pattern: str) -> Rule:
 
 COUNT = (is_count, f"must be a whole number from 1 to {LIMIT}")
 AMOUNT = (is_amount, f"must be a number above 0 and at most {LIMIT}")
+SECONDS = (is_duration, f"must be a number from {MIN_SECONDS} to {LIMIT}")
 MONTH = (
     lambda v: is_count(v) and v <= MAX_MONTHS,
     f"must be a whole number from 1 to {MAX_MONTHS}",
@@ -196,7 +210,12 @@ LOADS = (
 FLAG = (lambda v: type(v) is bool, "must be true or false")
 COMMIT = text_like(r"[0-9a-f]{7,40}")
 WAY = {"last_batch_s": AMOUNT, "sequence_s": AMOUNT}
-TIMING = {**WAY, "input_rows_per_s": COUNT, "delta_files": COUNT}
+TIMING = {
+    "last_batch_s": SECONDS,
+    "sequence_s": SECONDS,
+    "input_rows_per_s": COUNT,
+    "delta_files": COUNT,
+}
 LOAD = {"load_start": LOADS, "load_end": LOADS}
 SIZE = {
     "months": MONTH,
@@ -430,6 +449,7 @@ def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
         ),
         timing_sentence(record),
         readme_limit(record),
+        SHORTEST_NOTE,
     ]
 
 
@@ -517,6 +537,7 @@ def benchmark_claims(record: Record, data: dict[int, DataNumbers]) -> list[str]:
         scope_note(record),
         f"{replays} planted replays and {amends} planted amendment per batch after "
         "the first",
+        SHORTEST_NOTE,
     ]
     sizes = record["sizes"]
     claims += [size_block(item, data[item["months"]]) for item in sizes]

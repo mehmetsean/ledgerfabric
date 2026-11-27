@@ -437,3 +437,15 @@ def test_the_readme_record_commands_name_real_options() -> None:
     assert '"--records"' in read("scripts/demo.py")
     assert "/out/\n" in read(".gitignore")
     assert "\n.env\n.env.*\n" in read(".gitignore")
+
+
+def test_every_equality_stop_in_the_docs_names_the_empty_table() -> None:
+    found = [
+        (name, line)
+        for name in DOCS
+        for line in re.split(r"(?<=[.])\s", read(name))
+        if "silver or gold differ" in line
+    ]
+    assert len(found) >= 2
+    for name, line in found:
+        assert "or a compared table is empty" in line, (name, line)

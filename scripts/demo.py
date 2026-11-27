@@ -94,12 +94,17 @@ def count_arg(low: int, high: int) -> Callable[[str], int]:
 
 
 def check_target(out: Path) -> None:
-    if not out.parent.is_dir():
-        raise ValueError(f"folder {clean(out.parent)} does not exist")
-    if out.is_symlink():
-        raise ValueError(f"{clean(out)} is a link")
-    if out.exists() and not out.is_file():
-        raise ValueError(f"{clean(out)} is not a file")
+    try:
+        if not out.parent.is_dir():
+            raise ValueError(f"folder {clean(out.parent)} does not exist")
+        if out.is_symlink():
+            raise ValueError(f"{clean(out)} is a link")
+        if out.exists() and not out.is_file():
+            raise ValueError(f"{clean(out)} is not a file")
+    except OSError as error:
+        raise ValueError(
+            f"cannot write {clean(out)}: {clean(error.strerror)}"
+        ) from error
 
 
 def same_name(first: Path, second: Path) -> bool:

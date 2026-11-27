@@ -2,7 +2,7 @@
 
 Synthetic data only. Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.
 
-`.venv/bin/python scripts/reproduce_readme.py --check` checks the numbers on this page, apart from the exempt phrases listed with reasons in the script and the file paths of decision records that exist. Input row, batch and planted row counts are computed again from the synthbiz data. Delta file counts, run settings, dates, commits, the machine line and load averages are only compared with [benchmarks/measured.json](../benchmarks/measured.json). Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them.
+`.venv/bin/python scripts/reproduce_readme.py --check` checks the numbers on this page, apart from the exempt phrases listed with reasons in the script and the file paths of decision records that exist. Input row, batch and planted row counts are computed again from the synthbiz data. Delta file counts, run settings, dates, commits, the machine line and load averages are only compared with [benchmarks/measured.json](../benchmarks/measured.json). Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded merge or full reload time below 1 second.
 
 The record was typed by hand:
 
@@ -41,7 +41,7 @@ How to read it:
 
 ## Pipeline interpreter against direct notebook calls
 
-What it measures: the time of a local pipeline run through `ledgerfabric.pipeline.run_local` against a plain loop that calls the same notebooks and the DuckDB twin of the Warehouse step. The pipeline way also validates the definition, keeps run records and counts table rows with Spark after each batch notebook, so the difference includes these extra steps and is not split into parts here. The last line times the interpreter alone. It is not the overhead of a Microsoft Fabric pipeline. The script stops with an error if silver or gold differ between the ways. The ways take turns going first from round to round.
+What it measures: the time of a local pipeline run through `ledgerfabric.pipeline.run_local` against a plain loop that calls the same notebooks and the DuckDB twin of the Warehouse step. The pipeline way also validates the definition, keeps run records and counts table rows with Spark after each batch notebook, so the difference includes these extra steps and is not split into parts here. The last line times the interpreter alone. It is not the overhead of a Microsoft Fabric pipeline. The script stops with an error if silver or gold differ between the ways or a compared table is empty. The ways take turns going first from round to round.
 
 Command: `.venv/bin/python benchmarks/overhead.py --months 3 --runs 1`. Measured with the library, notebook and twin code of commit 794db32, seed 42: one warm up and 1 timed run, with the direct way first in it, so the difference can be noise. Load average (1, 5 and 15 minutes) at the start 11.93 15.53 12.51, at the end 19.82 18.22 14.48.
 

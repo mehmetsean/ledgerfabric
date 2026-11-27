@@ -146,6 +146,7 @@ def test_a_good_record_is_read() -> None:
 
 KEYS = "format, date, machine, commit, seed, runs, other_work, sizes, overhead"
 POSITIVE = "must be a number above 0 and at most 1000000000"
+SECONDS = "must be a number from 1 to 1000000000"
 WHOLE = "must be a whole number from 1 to"
 
 
@@ -170,8 +171,8 @@ WHOLE = "must be a whole number from 1 to"
         ("other_work", 1, "record.other_work must be true or false"),
         ("other_work", "yes", "record.other_work must be true or false"),
         ("sizes.0.merge", None, "record.sizes.0.merge must be an object"),
-        ("sizes.0.merge.sequence_s", float("nan"), f"sequence_s {POSITIVE}"),
-        ("sizes.0.baseline.last_batch_s", float("inf"), f"last_batch_s {POSITIVE}"),
+        ("sizes.0.merge.sequence_s", float("nan"), f"sequence_s {SECONDS}"),
+        ("sizes.0.baseline.last_batch_s", float("inf"), f"last_batch_s {SECONDS}"),
         ("sizes.0.merge.input_rows_per_s", 10**400, f"input_rows_per_s {WHOLE}"),
         ("sizes.0.merge.delta_files", "4", f"delta_files {WHOLE}"),
         ("overhead", 1, "record.overhead must be an object"),
@@ -336,6 +337,48 @@ def test_a_value_past_its_limit_is_refused(
 ) -> None:
     with pytest.raises(rr.RecordError, match=re.escape(message)):
         rr.parse_record(changed(path, value))
+
+
+SIZE_TIMES = [
+    f"sizes.0.{method}.{key}"
+    for method in ("merge", "baseline")
+    for key in ("last_batch_s", "sequence_s")
+]
+
+
+@pytest.mark.parametrize("path", SIZE_TIMES)
+@pytest.mark.parametrize("value", [0.99, 0.001, 0, True, "2"])
+def test_a_size_timing_below_one_second_is_refused(path: str, value: object) -> None:
+    message = f"record.{path} {SECONDS}"
+    with pytest.raises(rr.RecordError, match=re.escape(message)):
+        rr.parse_record(changed(path, value))
+
+
+@pytest.mark.parametrize("path", SIZE_TIMES)
+@pytest.mark.parametrize("value", [1, 1.0, 1_000_000_000])
+def test_a_size_timing_at_its_limit_is_accepted(path: str, value: object) -> None:
+    record = changed(path, value)
+    assert rr.parse_record(record) == record
+
+
+def test_an_overhead_timing_may_be_below_one_second() -> None:
+    record = changed("overhead.direct.last_batch_s", 0.5)
+    assert rr.parse_record(record) == record
+
+
+def test_a_far_wrong_rate_is_found_at_the_shortest_sequence() -> None:
+    fast = {**TIMED, "last_batch_s": 1.0, "sequence_s": 1.0, "input_rows_per_s": 102}
+    record = rr.parse_record(changed("sizes.0.merge", fast))
+    found = rr.record_problems(record, {12: numbers(12, 100)})
+    assert any("merge input_rows_per_s is 102" in line for line in found), found
+
+
+def test_both_pages_state_the_shortest_timing() -> None:
+    sentence = "The check refuses a recorded merge or full reload time below 1 second."
+    claims = rr.benchmark_claims(rr.parse_record(GOOD), {12: numbers(12, 100)})
+    assert sentence in claims
+    for name in PAGES:
+        assert (ROOT / name).read_text(encoding="utf-8").count(sentence) == 1
 
 
 @pytest.mark.parametrize(
@@ -540,6 +583,23 @@ def test_the_forms_named_in_the_limits_are_not_seen(form: str) -> None:
 @pytest.mark.parametrize("word", [*rr.WORDS, *rr.MORE_WORDS, "7", "v7"])
 def test_every_listed_form_is_seen(word: str) -> None:
     assert rr.NUMBER.search(f"It is {word.capitalize()} here")
+
+
+@pytest.mark.parametrize("word", [*rr.WORDS, *rr.MORE_WORDS])
+@pytest.mark.parametrize("form", ["{}_months", "batch_{}", "a_{}_b", "{}2", "2{}"])
+def test_a_number_word_next_to_an_underscore_or_digit_is_seen(
+    word: str, form: str
+) -> None:
+    found = rr.NUMBER.findall(f"It is {form.format(word)} here")
+    assert word in found
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["someone", "often", "ozone_layer", "batch_often", "height", "\u00e9one"],
+)
+def test_a_number_word_inside_a_longer_word_is_not_seen(text: str) -> None:
+    assert rr.NUMBER.search(f"It is {text} here") is None
 
 
 def test_every_exempt_phrase_gives_a_reason() -> None:

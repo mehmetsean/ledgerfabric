@@ -34,7 +34,11 @@ def test_spark_results_match_the_readme_numbers(
     def read(name: str) -> DataFrame:
         return spark.read.format("delta").load(str(root / "Tables" / name))
 
-    assert len(batches) == data.months
+    loaded = set()
+    for name in KEYS_AND_DATES:
+        found = read(f"bronze_{name}").select("_batch_id").distinct().collect()
+        loaded |= {row["_batch_id"] for row in found}
+    assert len(loaded) == data.months
     bronze = sum(read(f"bronze_{name}").count() for name in KEYS_AND_DATES)
     silver = sum(read(f"silver_{name}").count() for name in KEYS_AND_DATES)
     assert bronze == data.bronze_rows

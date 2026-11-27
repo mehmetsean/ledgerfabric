@@ -18,3 +18,4 @@
 - Number check (`scripts/reproduce_readme.py --check`, `make numbers`) for README.md and docs/benchmark.md, with a record of timing runs in `benchmarks/measured.json`.
 - Benchmark page rewritten from a new run of 12 months, and a script that times the pipeline interpreter against direct notebook calls.
 - Third-party notices list the packages the dependencies need, the downloaded jars and the CI tools.
+- The benchmark scripts refuse a `--work` folder they cannot write, `benchmarks/run.py` says when its data folder is already used, and the demo reports an `--out` path it cannot write in an error line; the number check sees number words next to an underscore or a digit and refuses merge or full reload times below 1 second.
