@@ -30,6 +30,7 @@ SEED = 42
 MONTHS = 12
 LIMIT = 1_000_000_000
 MAX_MONTHS = 120
+PLANNED_MONTHS = (36, 120)
 MAX_PROBLEMS = 40
 METHODS = ("merge", "baseline")
 WAYS = ("pipeline", "direct")
@@ -198,7 +199,14 @@ COMMIT = text_like(r"[0-9a-f]{7,40}")
 WAY = {"last_batch_s": AMOUNT, "sequence_s": AMOUNT}
 TIMING = {**WAY, "input_rows_per_s": COUNT, "delta_files": COUNT}
 LOAD = {"load_start": LOADS, "load_end": LOADS}
-SIZE = {"months": MONTH, "batches": COUNT, **LOAD, "merge": TIMING, "baseline": TIMING}
+SIZE = {
+    "months": MONTH,
+    "batches": COUNT,
+    **LOAD,
+    "load_during": AMOUNT,
+    "merge": TIMING,
+    "baseline": TIMING,
+}
 OVERHEAD = {
     "commit": COMMIT,
     "months": MONTH,
@@ -343,7 +351,10 @@ def timing_sentence(record: Record) -> str:
             f"at {item['months']} months the merge was {whole} the full reload over "
             f"the whole sequence and {last} it on the last batch"
         )
-    return f"In the recorded run, {'; '.join(parts)}."
+    return (
+        "In the recorded run, made while other work ran on the machine, "
+        f"{'; '.join(parts)}."
+    )
 
 
 def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
@@ -409,7 +420,8 @@ def size_block(item: dict[str, Any], data: DataNumbers) -> str:
         "",
         f"Command: `python benchmarks/run.py --months {months}`. "
         f"{item['batches']} batches, {data.bronze_rows} input rows with the planted "
-        f"rows. {load_text(item)}",
+        f"rows. {load_text(item)} A look during the run showed a load of about "
+        f"{item['load_during']:.0f}.",
         "",
         "| method | last batch s | whole sequence s | input rows per s | delta files |",
         "| --- | --- | --- | --- | --- |",
@@ -470,8 +482,10 @@ def benchmark_claims(record: Record, data: dict[int, DataNumbers]) -> list[str]:
     sizes = record["sizes"]
     claims += [size_block(item, data[item["months"]]) for item in sizes]
     claims.append(overhead_block(record["overhead"]))
-    if MAX_MONTHS not in [item["months"] for item in sizes]:
-        claims.append(f"The {MAX_MONTHS} month input was not run.")
+    ran = [item["months"] for item in sizes]
+    missing = [str(months) for months in PLANNED_MONTHS if months not in ran]
+    if missing:
+        claims.append(f"Month inputs not run: {' and '.join(missing)}.")
     return claims
 
 
