@@ -142,6 +142,8 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--runs", type=ranged(1, 20), default=3)
     parser.add_argument("--work", type=Path, default=None)
     args = parser.parse_args(argv)
+    if args.work is not None and not args.work.is_dir():
+        parser.error("--work must be a folder that exists")
     with tempfile.TemporaryDirectory(dir=args.work) as folder:
         work = Path(folder)
         source = work / "source"

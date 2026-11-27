@@ -206,6 +206,14 @@ def test_main_exits_1_when_the_tables_differ(
     assert "|" not in found.out
 
 
+def test_a_missing_work_folder_is_refused_before_any_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit):
+        overhead.main(["--work", str(tmp_path / "none")])
+    assert "--work must be a folder that exists" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     ("option", "value", "message"),
     [
