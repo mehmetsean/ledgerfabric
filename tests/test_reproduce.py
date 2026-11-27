@@ -582,5 +582,3 @@ def test_make_all_runs_the_number_check() -> None:
     make = (ROOT / "Makefile").read_text(encoding="utf-8")
     assert "\nall: lint types dashes numbers test\n" in make
     assert "python scripts/reproduce_readme.py --check\n" in make
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "- run: python scripts/reproduce_readme.py --check\n" in workflow

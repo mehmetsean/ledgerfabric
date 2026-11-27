@@ -95,7 +95,7 @@ The same table is on the demo pages. The pipeline definition is described in [do
 
 The demo pages load nothing from outside and leave out run times, so `make demo` does not change the committed pages. `tests/test_report.py` checks the committed pages for outside links and local paths. A browser check is not part of this repo.
 
-JDK 21 must be on the PATH, and the first Spark run downloads the Delta jars from Maven Central. CI runs ruff, mypy, the dash check, the number check and the tests on pull requests and on pushes to main.
+JDK 21 must be on the PATH, and the first Spark run downloads the Delta jars from Maven Central. CI runs ruff, mypy, the dash check and the tests on pull requests and on pushes to main. The tests include the number check on the committed pages.
 
 To check merge against full reload on 12 months of synthetic data: `.venv/bin/python benchmarks/run.py --months 12 --equality-only`. Without `--equality-only` it prints a timing table. The recorded runs are in [docs/benchmark.md](docs/benchmark.md).
 
