@@ -2,12 +2,13 @@ import csv
 import inspect
 import re
 import subprocess
+import tomllib
 import unicodedata
-from importlib.metadata import requires
+from importlib.metadata import requires, version
 from pathlib import Path
 
 import pytest
-from list_licenses import NAMES, license_of
+from list_licenses import NAMES, license_of, needed_by
 
 from ledgerfabric.env import PINS
 from ledgerfabric.kql import FORMS, MAX_ENTRIES, MAX_FINDINGS, POLICY_FLAGS, RULES
@@ -91,13 +92,67 @@ def test_notices_and_readme_state_the_pins():
     for name, pin in PINS.items():
         assert f"{name} (pinned {pin})" in notices
     for name in NAMES:
-        label = f"{name} {PINS[name]}" if name in PINS else name
+        label = f"{name} {version(name)}"
         assert f"- {label}: {license_of(name)}" in lines, name
     assert set(PINS) <= set(NAMES)
     assert license_of("sqlglot") == "MIT"
     assert license_of("duckdb") == "MIT License (classifier)"
     assert f"pyspark {PINS['pyspark']}" in read("README.md")
     assert f"delta-spark {PINS['delta-spark']}" in read("README.md")
+
+
+def pyproject_pins() -> dict[str, str]:
+    data = tomllib.loads(read("pyproject.toml"))
+    listed = [
+        *data["project"]["dependencies"],
+        *data["project"]["optional-dependencies"]["dev"],
+        *data["build-system"]["requires"],
+    ]
+    return dict(line.split("==") for line in listed if "==" in line)
+
+
+def test_the_versions_in_the_notices_equal_pyproject() -> None:
+    pins = pyproject_pins()
+    assert sorted(pins) == sorted([*NAMES, "hatchling"])
+    notices = read("THIRD_PARTY_NOTICES.md")
+    for name, pin in pins.items():
+        found = re.findall(
+            rf"(?<![\w-]){name} (?:\(pinned |\()?(\d+(?:\.\d+)+)", notices
+        )
+        assert found, name
+        assert set(found) == {pin}, (name, found)
+    commit = re.search(r"synthbiz@([0-9a-f]{40})", read("pyproject.toml"))
+    assert commit
+    assert f"commit {commit.group(1)[:7]}" in notices
+
+
+def listed_under(heading: str) -> list[tuple[str, str]]:
+    text = read("THIRD_PARTY_NOTICES.md")
+    section = text.split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
+    return re.findall(r"^- (\S+): (.+)$", section, re.MULTILINE)
+
+
+def test_the_notices_list_every_package_the_dependencies_need() -> None:
+    runtime = list(PINS)
+    dev = [name for name in NAMES if name not in PINS]
+    first = needed_by(runtime)
+    second = sorted(set(needed_by(dev)) - set(first))
+    groups = [
+        ("Packages the runtime dependencies need", first),
+        ("Packages the dev tools need", second),
+    ]
+    for heading, names in groups:
+        assert names
+        expected = [(name, license_of(name)) for name in names]
+        assert listed_under(heading) == expected, heading
+
+
+def test_the_notices_name_every_ci_action() -> None:
+    used = re.findall(r"uses: ([\w.-]+/[\w.-]+)@", read(".github/workflows/ci.yml"))
+    assert len(used) >= 3
+    notices = read("THIRD_PARTY_NOTICES.md")
+    for name in used:
+        assert f"- {name}: " in notices, name
 
 
 def test_dependabot_covers_actions_and_pip():
