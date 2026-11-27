@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 import pytest
-from demo import ROOT, check_target, count_arg, main, write_page
+from demo import ROOT, check_target, count_arg, main, run_all, write_page
 
 PAGES = ROOT / "docs" / "demo"
 
@@ -61,6 +61,30 @@ def test_arguments_are_range_checked(
 def test_count_arg_accepts_the_limits() -> None:
     parse = count_arg(1, 3)
     assert [parse("1"), parse("3")] == [1, 3]
+
+
+@pytest.mark.parametrize(("shared", "stops"), [(None, 1), (object(), 0)])
+def test_the_run_stops_only_a_session_that_it_started(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shared: object,
+    stops: int,
+) -> None:
+    stopped: list[str] = []
+
+    class Session:
+        def stop(self) -> None:
+            stopped.append("stop")
+
+    def broken(*args: object) -> None:
+        raise ValueError("planted")
+
+    monkeypatch.setattr("demo.SparkSession.getActiveSession", lambda: shared)
+    monkeypatch.setattr("demo.get_spark", lambda warehouse: Session())
+    monkeypatch.setattr("demo.run_batches", broken)
+    with pytest.raises(ValueError, match="planted"):
+        run_all(1, 42, False, tmp_path)
+    assert len(stopped) == stops
 
 
 @pytest.fixture

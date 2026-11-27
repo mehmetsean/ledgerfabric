@@ -15,3 +15,6 @@
 - The bronze load checks all batch files before the first write and reads doubled quotes and line feeds inside values; the batch splitter refuses broken quotes and a repeated column name.
 - The silver merge, the gold build and the full reload baseline refuse a session without ANSI mode.
 - The bronze load, the silver merge and the full reload baseline refuse a null or blank key; the silver merge and the baseline refuse a date not in the form YYYY-MM-DD.
+- Number check (`scripts/reproduce_readme.py --check`, `make numbers`) for README.md and docs/benchmark.md, with a record of timing runs in `benchmarks/measured.json`.
+- Benchmark page rewritten from a new run of 12 months, and a script that times the pipeline interpreter against direct notebook calls.
+- Third-party notices list the packages the dependencies need, the downloaded jars and the CI tools.

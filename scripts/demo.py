@@ -12,7 +12,7 @@ from pyspark.sql import SparkSession
 from synthbiz.generate import Params, generate
 from synthbiz.io import write_dataset
 
-from ledgerfabric.batches import split_batches, write_batch_files
+from ledgerfabric.batches import Batch, split_batches, write_batch_files
 from ledgerfabric.local import make_procedure_runner, make_runner
 from ledgerfabric.monitor import (
     CleanParser,
@@ -49,7 +49,18 @@ def run_all(
     root = work / "lake"
     (root / "Files" / "schema").mkdir(parents=True)
     shutil.copy(ROOT / "config" / "tables.json", root / "Files" / "schema")
+    shared = SparkSession.getActiveSession()
     spark = get_spark(work / "warehouse")
+    try:
+        return run_batches(spark, root, batches, fail)
+    finally:
+        if shared is None:
+            spark.stop()
+
+
+def run_batches(
+    spark: SparkSession, root: Path, batches: list[Batch], fail: bool
+) -> tuple[list[tuple[str, PipelineRun]], list[TableView]]:
     runner = make_runner(WORKSPACE, root, spark)
     procedure = make_procedure_runner(WORKSPACE, root, spark, ROOT / "warehouse_twin")
     runs = []

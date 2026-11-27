@@ -127,7 +127,7 @@ def main(argv: list[str]) -> int:
     for method, tables in dirs.items():
         run_method(spark, tables, batches, specs, method)
     if not frames_equal(spark, dirs["merge"], dirs["baseline"], specs):
-        print("silver or gold differs between merge and full reload")
+        print("silver or gold is empty or differs between merge and full reload")
         return 1
     print(f"equality ok: {len(batches)} batches, seed {args.seed}")
     if args.equality_only:
