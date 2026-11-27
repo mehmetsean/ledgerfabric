@@ -60,7 +60,7 @@ In the recorded run, made while other work ran on the machine, at 12 months the 
 - The notebooks have not run on Fabric. The silver, gold, stream, quality and maintenance notebooks import the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
 - The Warehouse files have not run on Fabric or on any T-SQL engine. The tests lint and parse every `.sql` file and run the SELECT statements of the load procedure in DuckDB on the gold tables: the fact results equal gold, and the dimension results equal values derived in Python.
 - No KQL has run on any engine. The tests check the structure of the KQL files and compare the DuckDB twin of the queryset numbers with sums read from the CSV file.
-- The merge against full reload equality check runs in the tests (3 months) and by hand with `.venv/bin/python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ.
+- The merge against full reload equality check runs in the tests (3 months) and by hand with `.venv/bin/python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ or a compared table is empty.
 
 ## Ran locally and not run
 

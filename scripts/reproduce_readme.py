@@ -405,7 +405,7 @@ def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
         f"runs in the tests ({fixture} months)",
         f"by hand with `.venv/bin/python benchmarks/run.py --months {MONTHS} "
         "--equality-only`",
-        "which exits 1 if silver or gold differ.",
+        "which exits 1 if silver or gold differ or a compared table is empty.",
         f"JDK {JDK_MAJOR} must be on the PATH",
         f"It prints at most {MAX_PROBLEMS} mismatch lines and then a count of the "
         "rest.",

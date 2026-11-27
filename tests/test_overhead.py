@@ -213,7 +213,8 @@ def test_main_exits_1_when_the_tables_differ(
     timed(monkeypatch, False)
     assert overhead.main(["--months", "1", "--work", str(tmp_path)]) == 1
     found = capsys.readouterr()
-    assert "silver or gold differs between pipeline and direct calls" in found.err
+    message = "silver or gold is empty or differs between pipeline and direct calls"
+    assert message in found.err
     assert "|" not in found.out
     assert spark.stopped == [1]
     assert list(tmp_path.iterdir()) == []

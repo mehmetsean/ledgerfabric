@@ -109,7 +109,9 @@ def measure(
                 results[way].append(seconds)
         left, right = (str(roots[way] / "Tables") for way in WAYS)
         if not frames_equal(spark, left, right, specs):
-            raise RunFailed("silver or gold differs between pipeline and direct calls")
+            raise RunFailed(
+                "silver or gold is empty or differs between pipeline and direct calls"
+            )
     return results
 
 

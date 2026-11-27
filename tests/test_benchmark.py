@@ -37,7 +37,7 @@ def test_main_exits_nonzero_when_not_equal(
     patch(monkeypatch, False)
     assert run.main(["--months", "1", "--work", str(tmp_path)]) == 1
     assert (
-        "silver or gold differs between merge and full reload"
+        "silver or gold is empty or differs between merge and full reload"
         in capsys.readouterr().out
     )
 
