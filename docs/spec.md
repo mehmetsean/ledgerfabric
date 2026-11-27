@@ -39,9 +39,9 @@ Layers and flow:
 
 ## Non-goals
 
-- No semantic model, report or Direct Lake model: finkit-pbip owns them. Only table names and grain are documented here.
-- No Delta MERGE theory, quarantine, late period rebuild or Databricks bundle: ledgerlake owns them.
-- No dbt models: ledgermart-dbt owns them. No Dataflow Gen2, mirroring, Copy job, Eventstream, Activator, Power BI items.
+- No semantic model, report or Direct Lake model. Only table names and grain are documented here.
+- No Delta MERGE theory, quarantine, late period rebuild or Databricks bundle.
+- No dbt models. No Dataflow Gen2, mirroring, Copy job, Eventstream, Activator, Power BI items.
 - No real tenant, capacity, workspace or credential in any file. No deploy by us. No SQL Server container, no Kusto emulator (see Limits).
 - No claim about Fabric performance, capacity units, V-Order or Native Execution Engine gains: local numbers do not predict them.
 
