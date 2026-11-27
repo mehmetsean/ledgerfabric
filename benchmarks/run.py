@@ -21,6 +21,7 @@ from ledgerfabric.lakehouse import (
     rows_to_frame,
 )
 from ledgerfabric.monitor import CleanParser
+from ledgerfabric.pipeline import clean
 from ledgerfabric.shim import get_spark
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -131,8 +132,8 @@ def main(argv: list[str]) -> int:
     source = work / "source"
     try:
         write_dataset(generate(Params(seed=args.seed, months=args.months)), source)
-    except OSError:
-        parser.error(WORK_ERROR)
+    except OSError as error:
+        parser.error(f"--work cannot take the data: {clean(error, 400)}")
     batches, _ = split_batches(source, args.seed)
     specs = load_spec(ROOT / "config" / "tables.json")
     spark = get_spark(work / "warehouse")

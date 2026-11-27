@@ -96,7 +96,27 @@ def test_a_work_folder_with_a_file_named_source_is_one_error(
     with pytest.raises(SystemExit) as stop:
         run.main(["--months", "1", "--work", str(tmp_path)])
     assert stop.value.code == 2
-    assert run.WORK_ERROR in capsys.readouterr().err.splitlines()[-1]
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert "error: --work cannot take the data: " in last
+
+
+def test_a_used_work_folder_is_reported_as_not_empty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def no_start(*args: object) -> None:
+        raise AssertionError("work started")
+
+    monkeypatch.setattr(run, "get_spark", no_start)
+    (tmp_path / "source").mkdir()
+    (tmp_path / "source" / "old.csv").write_text("old", encoding="utf-8")
+    with pytest.raises(SystemExit) as stop:
+        run.main(["--months", "1", "--work", str(tmp_path)])
+    assert stop.value.code == 2
+    last = capsys.readouterr().err.splitlines()[-1]
+    assert "not empty" in last
+    assert "can be written" not in last
 
 
 def test_the_work_probe_makes_the_folder_and_leaves_it_empty(tmp_path: Path) -> None:
