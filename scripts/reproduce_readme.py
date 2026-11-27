@@ -82,8 +82,7 @@ EXEMPT: dict[str, dict[str, str]] = {
     BENCH: {
         "exits 1 if they differ": "exit code, tests/test_benchmark.py",
         "A ratio above 1 means": "meaning of a ratio",
-        "one warm up": "fixed by the loop in the benchmark scripts",
-        "One machine, one run of each command": "scope of the record",
+        "One machine, one recorded run of each command": "scope of the record",
     },
 }
 
@@ -420,8 +419,8 @@ def size_block(item: dict[str, Any], data: DataNumbers) -> str:
         "",
         f"Command: `python benchmarks/run.py --months {months}`. "
         f"{item['batches']} batches, {data.bronze_rows} input rows with the planted "
-        f"rows. {load_text(item)} A look during the run showed a load of about "
-        f"{item['load_during']:.0f}.",
+        f"rows. {load_text(item)} A reading during the run showed a 1 minute load of "
+        f"{item['load_during']:.2f}.",
         "",
         "| method | last batch s | whole sequence s | input rows per s | delta files |",
         "| --- | --- | --- | --- | --- |",
@@ -444,11 +443,21 @@ def size_block(item: dict[str, Any], data: DataNumbers) -> str:
     return "\n".join(lines)
 
 
+def runs_text(runs: int) -> str:
+    if runs == 1:
+        return (
+            "one warm up and 1 timed run, with the direct way first in it, "
+            "so the difference can be noise"
+        )
+    return f"one warm up and {runs} timed runs, the median of the timed runs"
+
+
 def overhead_block(item: dict[str, Any]) -> str:
     lines = [
-        f"Command: `python benchmarks/overhead.py --months {item['months']}`. "
-        f"Measured with the code of commit {item['commit']}, seed {item['seed']}, "
-        f"the median of {item['runs']} timed runs. {load_text(item)}",
+        f"Command: `python benchmarks/overhead.py --months {item['months']} "
+        f"--runs {item['runs']}`. Measured with the library, notebook and twin code "
+        f"of commit {item['commit']}, seed {item['seed']}: "
+        f"{runs_text(item['runs'])}. {load_text(item)}",
         "",
         "| way | last batch s | whole sequence s |",
         "| --- | --- | --- |",
@@ -485,7 +494,10 @@ def benchmark_claims(record: Record, data: dict[int, DataNumbers]) -> list[str]:
     ran = [item["months"] for item in sizes]
     missing = [str(months) for months in PLANNED_MONTHS if months not in ran]
     if missing:
-        claims.append(f"Month inputs not run: {' and '.join(missing)}.")
+        claims.append(
+            f"Month inputs not run to the end, so with no result: "
+            f"{' and '.join(missing)}."
+        )
     return claims
 
 

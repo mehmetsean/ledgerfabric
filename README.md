@@ -10,16 +10,48 @@ Status: early build. Built today:
 - Real time layer: a seeded event generator and a Spark stream with a watermark and an insert-only MERGE (`ledgerfabric.stream`), a KQL database script and queryset (not run) with a structure check (`ledgerfabric.kql`), and a DuckDB twin of the queryset numbers (`kql_twin/`). See [docs/realtime.md](docs/realtime.md).
 - Pipeline: the validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`.
 - Operations: ten data quality checks run by `nb_quality` as a pipeline step (`ledgerfabric.quality`), `OPTIMIZE` and `VACUUM` run by `nb_maintenance` (`ledgerfabric.maintenance`), workspace role assignment and OneLake data access role files for the REST API with a shape check (`ledgerfabric.security`, `security/`), row level security SQL (not run) and a summary script over local run records (`ledgerfabric.monitor`, `scripts/monitor.py`). See [docs/operations.md](docs/operations.md).
-- Checks: the item folder checker (`ledgerfabric.items`), the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture and a benchmark script with a full reload baseline.
+- Checks: the item folder checker (`ledgerfabric.items`), the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, a benchmark script with a full reload baseline and a second script that times the pipeline interpreter against direct notebook calls.
+- Numbers: `scripts/reproduce_readme.py` checks the numbers in this file and in [docs/benchmark.md](docs/benchmark.md).
 
-Everything else is planned. The planned design is in [docs/spec.md](docs/spec.md).
+Everything else is planned, including deploy as code and a proof script for a real Fabric workspace. The planned design is in [docs/spec.md](docs/spec.md).
 
 Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
+
+## Numbers
+
+Check them with `python scripts/reproduce_readme.py --check` (also `make numbers`, a part of `make all`). It exits 1 if a number differs, with a line for each mismatch. Counts are computed again from the code, the files in the repo and the synthbiz CSV files. Timing values are not measured again: they are compared with [benchmarks/measured.json](benchmarks/measured.json), a record of hand runs. A short list of fixed phrases (list markers, exit codes, example values) is exempt, each with its reason in the script, and so are the file paths of decision records that exist.
+
+Synthetic data, seed 42, 12 months, computed from the CSV files with the Python standard library, without Spark. The planted rows follow the rule of the batch splitter: 2 replayed rows and 1 amended row per batch after the first. `tests/test_numbers_spark.py` runs the notebooks on the same data and compares the Spark results with these values.
+
+| synthetic data | value |
+| --- | --- |
+| monthly batches | 12 |
+| input CSV rows in five tables | 2054 |
+| planted replayed rows | 22 |
+| planted amended rows | 11 |
+| bronze rows | 2087 |
+| silver rows | 2054 |
+| `gold_trial_balance` rows | 119 |
+| `gold_ar_open_items` rows | 28 |
+| `gold_ap_open_items` rows | 33 |
+| trial balance debits in cents | 550496264 |
+| trial balance credits in cents | 550496264 |
+| periods where debits equal credits | 12 of 12 |
+
+| in the repo | count |
+| --- | --- |
+| items in `workspace/` | 12 |
+| Warehouse tables | 7 |
+| data quality checks | 10 |
+| T-SQL lint rules | 10 |
+| load orders in the order test | 6 |
+
+In the recorded run, made while other work ran on the machine, at 12 months the merge was slower than the full reload over the whole sequence and slower than it on the last batch. The timing tables are in [docs/benchmark.md](docs/benchmark.md).
 
 ## What ran locally
 
 - Nothing has run on Microsoft Fabric.
-- On this Mac (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the notebooks run through the shim. On synthetic data (seed 42, 3 months) row counts and totals of the three batch notebooks, and the rows of the stream table, are compared with values read straight from the CSV files. Each quality check passes on that data and fails on a table broken on purpose (`tests/test_quality.py`), and the maintenance notebook is run on small Delta tables (`tests/test_maintenance.py`).
+- On this Mac (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check, the number check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the notebooks run through the shim. On synthetic data (seed 42, 3 months) row counts and totals of the three batch notebooks, and the rows of the stream table, are compared with values read straight from the CSV files. Each quality check passes on that data and fails on a table broken on purpose (`tests/test_quality.py`), and the maintenance notebook is run on small Delta tables (`tests/test_maintenance.py`).
 - The notebooks have not run on Fabric. The silver, gold, stream, quality and maintenance notebooks import the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
 - The Warehouse files have not run on Fabric or on any T-SQL engine. The tests lint and parse every `.sql` file and run the SELECT statements of the load procedure in DuckDB on the gold tables: the fact results equal gold, and the dimension results equal values derived in Python.
 - No KQL has run on any engine. The tests check the structure of the KQL files and compare the DuckDB twin of the queryset numbers with sums read from the CSV file.
@@ -63,9 +95,9 @@ The same table is on the demo pages. The pipeline definition is described in [do
 
 The demo pages load nothing from outside and leave out run times, so `make demo` does not change the committed pages. `tests/test_report.py` checks the committed pages for outside links and local paths. A browser check is not part of this repo.
 
-JDK 21 must be on the PATH, and the first Spark run downloads the Delta jars from Maven Central. CI runs ruff, mypy, the dash check and the tests on pull requests and on pushes to main.
+JDK 21 must be on the PATH, and the first Spark run downloads the Delta jars from Maven Central. CI runs ruff, mypy, the dash check, the number check and the tests on pull requests and on pushes to main.
 
-To check merge against full reload on 12 months of synthetic data: `.venv/bin/python benchmarks/run.py --months 12 --equality-only`. Without `--equality-only` it prints a timing table; one measured run of 12 months is in [docs/benchmark.md](docs/benchmark.md).
+To check merge against full reload on 12 months of synthetic data: `.venv/bin/python benchmarks/run.py --months 12 --equality-only`. Without `--equality-only` it prints a timing table. The recorded runs are in [docs/benchmark.md](docs/benchmark.md).
 
 To keep the records of a local run and sum them up:
 
@@ -99,6 +131,8 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The stream drops late events without keeping a copy, and which ones are dropped depends on how events are grouped into files. See [docs/realtime.md](docs/realtime.md) and [docs/adr/0010-streaming-in-spark.md](docs/adr/0010-streaming-in-spark.md).
 - The KQL check is not a parser: query operators, query column names and column types of the update policy function are not checked, and some valid forms are refused. The queryset file name and data source shape differ between Microsoft Learn pages, see [docs/realtime.md](docs/realtime.md) and [docs/adr/0009-kql-structure-check.md](docs/adr/0009-kql-structure-check.md).
 - The quality checks, the retention rule of the maintenance step and the row level security SQL have limits, see [docs/operations.md](docs/operations.md).
+- The timing record was made on this Mac only, while other work ran on it, so it says little about other machines and nothing about Microsoft Fabric. See [docs/benchmark.md](docs/benchmark.md).
+- The number check compares text. It does not judge whether a sentence around a number is right.
 - All data is synthetic. See [DATA.md](DATA.md).
 
 Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.
