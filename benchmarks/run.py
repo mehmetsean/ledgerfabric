@@ -25,6 +25,7 @@ from ledgerfabric.shim import get_spark
 
 ROOT = Path(__file__).resolve().parent.parent
 GOLD = ["gold_trial_balance", "gold_ar_open_items", "gold_ap_open_items"]
+WORK_ERROR = "--work must be a folder that can be written"
 
 
 def make_bronze(
@@ -107,6 +108,15 @@ def machine_line(spark: SparkSession) -> str:
     )
 
 
+def can_write(folder: Path) -> bool:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def main(argv: list[str]) -> int:
     parser = CleanParser()
     parser.add_argument("--months", type=int, default=12)
@@ -115,8 +125,9 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--equality-only", action="store_true")
     parser.add_argument("--work", type=Path, default=None)
     args = parser.parse_args(argv)
+    if args.work is not None and not can_write(args.work):
+        parser.error(WORK_ERROR)
     work = args.work or Path(tempfile.mkdtemp())
-    work.mkdir(parents=True, exist_ok=True)
     source = work / "source"
     write_dataset(generate(Params(seed=args.seed, months=args.months)), source)
     batches, _ = split_batches(source, args.seed)

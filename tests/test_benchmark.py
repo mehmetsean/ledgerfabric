@@ -5,6 +5,7 @@ import run
 from pyspark.sql import SparkSession
 
 from ledgerfabric.batches import Batch
+from path_tools import KINDS, unusable
 
 
 def small(count: int) -> Batch:
@@ -58,3 +59,31 @@ def test_main_prints_table(
     out = capsys.readouterr().out
     assert "| merge | 1.50 | 2.00 |" in out
     assert "| baseline | 1.50 | 2.00 |" in out
+
+
+def no_start(*args: object) -> None:
+    raise AssertionError("work started")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_unusable_work_path_is_one_error_before_spark(
+    kind: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(run, "get_spark", no_start)
+    monkeypatch.setattr(run, "generate", no_start)
+    with unusable(tmp_path, kind) as work:
+        with pytest.raises(SystemExit) as stop:
+            run.main(["--months", "1", "--work", str(work)])
+    assert stop.value.code == 2
+    err = capsys.readouterr().err
+    assert err.splitlines()[-1].endswith(f"error: {run.WORK_ERROR}")
+    assert "Traceback" not in err
+
+
+def test_the_work_probe_makes_the_folder_and_leaves_it_empty(tmp_path: Path) -> None:
+    work = tmp_path / "new" / "work"
+    assert run.can_write(work)
+    assert list(work.iterdir()) == []

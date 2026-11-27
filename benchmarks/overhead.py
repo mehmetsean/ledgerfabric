@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from pyspark.sql import SparkSession
-from run import frames_equal, machine_line
+from run import WORK_ERROR, can_write, frames_equal, machine_line
 from synthbiz.generate import Params, generate
 from synthbiz.io import write_dataset
 
@@ -144,8 +144,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--runs", type=ranged(1, 20), default=3)
     parser.add_argument("--work", type=Path, default=None)
     args = parser.parse_args(argv)
-    if args.work is not None and not args.work.is_dir():
-        parser.error("--work must be a folder that exists")
+    if args.work is not None:
+        if not os.path.isdir(args.work):
+            parser.error("--work must be a folder that exists")
+        if not can_write(args.work):
+            parser.error(WORK_ERROR)
     with tempfile.TemporaryDirectory(dir=args.work) as folder:
         work = Path(folder)
         source = work / "source"

@@ -10,6 +10,7 @@ from pyspark.sql import SparkSession
 from ledgerfabric.batches import Batch
 from ledgerfabric.local import notebook_folders
 from ledgerfabric.pipeline import PipelineRun, Record
+from path_tools import KINDS, unusable
 
 SPARK = cast(SparkSession, object())
 STEPS = ["nb_bronze_load", "nb_silver_merge", "nb_gold_build", "twin", "nb_quality"]
@@ -241,6 +242,27 @@ def test_a_missing_work_folder_is_refused_before_any_run(
     with pytest.raises(SystemExit):
         overhead.main(["--work", str(tmp_path / "none")])
     assert "--work must be a folder that exists" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_an_unusable_work_path_is_one_error_before_spark(
+    kind: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def no_start(*args: object) -> None:
+        raise AssertionError("work started")
+
+    monkeypatch.setattr(overhead, "get_spark", no_start)
+    monkeypatch.setattr(overhead, "generate", no_start)
+    with unusable(tmp_path, kind) as work:
+        with pytest.raises(SystemExit) as stop:
+            overhead.main(["--months", "1", "--work", str(work)])
+    assert stop.value.code == 2
+    err = capsys.readouterr().err
+    assert "error: --work must be a folder that " in err.splitlines()[-1]
+    assert "Traceback" not in err
 
 
 @pytest.mark.parametrize(

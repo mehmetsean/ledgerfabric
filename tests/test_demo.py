@@ -5,6 +5,8 @@ from pathlib import Path
 import pytest
 from demo import ROOT, check_target, count_arg, main, run_all, write_page
 
+from path_tools import unusable
+
 PAGES = ROOT / "docs" / "demo"
 
 
@@ -135,6 +137,17 @@ def test_failed_write_leaves_the_old_file_and_no_temp_file(
         write_page(out, "new")
     assert out.read_text(encoding="utf-8") == "old"
     assert sorted(p.name for p in here.iterdir()) == ["p.html"]
+
+
+@pytest.mark.parametrize("kind", ["locked", "long"])
+def test_a_path_that_cannot_be_read_is_refused_before_the_run(
+    kind: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with unusable(tmp_path, kind) as folder:
+        assert main(["--out", str(folder / "p.html")]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: cannot write ")
+    assert len(err.splitlines()) == 1
 
 
 def test_unwritable_folder(here: Path, monkeypatch: pytest.MonkeyPatch) -> None:
