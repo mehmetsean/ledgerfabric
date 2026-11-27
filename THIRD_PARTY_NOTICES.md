@@ -54,7 +54,7 @@ Their versions are not pinned here.
 
 ## Jars that the first Spark run downloads
 
-Spark fetches these from Maven Central through the Delta package setting. They are not stored in this repo. The license names come from the files Spark keeps next to the download The versions are the ones a first run with delta-spark 4.1.0 resolved. Check after a first run: `cd ~/.ivy2.5.2/cache && grep -A2 "<license" */delta-spark_4.1_2.13/ivy-4.1.0.xml */delta-storage/ivy-4.1.0.xml */unitycatalog-client/ivy-0.4.0.xml */slf4j-api/ivy-2.0.13.xml */log4j-*/ivy-2.25.3.xml */jsr305/ivy-3.0.2.xml`.
+Spark fetches these from Maven Central through the Delta package setting. They are not stored in this repo. The license names come from the files Spark keeps next to the download. The versions are the ones a first run with delta-spark 4.1.0 resolved. Check after a first run: `cd ~/.ivy2.5.2/cache && grep -A2 "<license" */delta-spark_4.1_2.13/ivy-4.1.0.xml */delta-storage/ivy-4.1.0.xml */unitycatalog-client/ivy-0.4.0.xml */slf4j-api/ivy-2.0.13.xml */log4j-*/ivy-2.25.3.xml */jsr305/ivy-3.0.2.xml`.
 
 - io.delta delta-spark_4.1_2.13 4.1.0: Apache-2.0
 - io.delta delta-storage 4.1.0: Apache-2.0
