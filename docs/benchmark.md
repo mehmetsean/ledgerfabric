@@ -18,6 +18,8 @@ Measured on 2026-11-27 with the code of commit 794db32: seed 42, one warm up and
 
 This was not a quiet machine: other work ran on it during the runs.
 
+The merge changed after that run: an identical row at a higher sequence now moves the stored sequence up and counts as updated, and the row hash input changed. The numbers below come from the merge as it was before that change and were not measured again.
+
 The data holds 2 planted replays and 1 planted amendment per batch after the first. The script checks that silver (table columns) and the gold tables are equal for both methods and exits 1 if they differ or a compared table is empty, before it times anything.
 
 ### 12 months

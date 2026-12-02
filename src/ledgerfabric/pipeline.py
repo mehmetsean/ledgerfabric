@@ -1,5 +1,6 @@
 import errno
 import json
+import math
 import os
 import re
 import stat
@@ -376,10 +377,15 @@ def expression_problems(
 
 
 def param_value(spec: Any) -> str | int | float | None:
-    while isinstance(spec, dict):
+    if isinstance(spec, dict):
         if "value" not in spec:
             return None
         spec = spec["value"]
+        if isinstance(spec, dict):
+            inner = spec.get("value")
+            return inner if isinstance(inner, str) else None
+    if isinstance(spec, float) and not math.isfinite(spec):
+        return None
     if isinstance(spec, (str, int, float)):
         return spec
     return None

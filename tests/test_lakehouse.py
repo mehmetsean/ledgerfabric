@@ -495,7 +495,8 @@ def test_an_equal_row_at_a_higher_sequence_advances_the_sequence(
 ):
     tables = str(tmp_path / "Tables")
     merge(spark, tables, [("a", "1")], 1)
-    merge(spark, tables, [("a", "1")], 3)
+    assert merge(spark, tables, [("a", "1")], 3) == MergeCounts(1, 0, 1, 0)
+    assert silver(spark, tables) == {"a": (1, 3)}
     assert merge(spark, tables, [("a", "2")], 2) == MergeCounts(1, 0, 0, 1)
     assert silver(spark, tables) == {"a": (1, 3)}
 

@@ -510,6 +510,10 @@ def test_notebook_parameters_must_be_an_object() -> None:
         {"value": []},
         {"value": {"type": "Expression"}},
         {"value": {"value": None, "type": "Expression"}},
+        {"value": {"value": 5}},
+        {"value": {"value": {"value": "x"}}},
+        float("nan"),
+        {"value": float("inf")},
     ],
 )
 def test_a_malformed_notebook_parameter_is_refused(spec: Any) -> None:
@@ -526,7 +530,13 @@ def test_a_malformed_notebook_parameter_is_refused(spec: Any) -> None:
 
 @pytest.mark.parametrize(
     ("spec", "passed"),
-    [("x", "x"), (5, 5), (True, True), ({"value": 2.5, "type": "float"}, 2.5)],
+    [
+        ("x", "x"),
+        (5, 5),
+        (True, True),
+        ({"value": 2.5, "type": "float"}, 2.5),
+        ({"value": {"value": "x", "type": "Expression"}}, "x"),
+    ],
 )
 def test_a_plain_notebook_parameter_is_passed(spec: Any, passed: Any) -> None:
     data = good()
