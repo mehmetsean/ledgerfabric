@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from delta.tables import DeltaTable
-from pyspark.sql import DataFrame, SparkSession, Window
+from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
@@ -17,8 +17,7 @@ from ledgerfabric.session import refuse_lax_casts, refuse_skipping
 
 ROW_HASH = "_row_hash"
 BATCH_SEQ = "_batch_seq"
-SEPARATOR = "\x1f"
-NULL_MARK = "\x00"
+NULL_MARK = "-"
 OTHER_VALUES = (
     "Spark reads other values than the file holds, check quotes and line ends"
 )
@@ -223,11 +222,15 @@ def cast_strings(frame: DataFrame, spec: TableSpec) -> DataFrame:
     return frame
 
 
+def field(column: str) -> Column:
+    text = F.col(column).cast("string")
+    sized = F.concat(F.length(text).cast("string"), F.lit(":"), text)
+    return F.coalesce(sized, F.lit(NULL_MARK))
+
+
 def add_hash(frame: DataFrame, spec: TableSpec) -> DataFrame:
-    parts = [
-        F.coalesce(F.col(c).cast("string"), F.lit(NULL_MARK)) for c in spec.columns
-    ]
-    return frame.withColumn(ROW_HASH, F.sha2(F.concat_ws(SEPARATOR, *parts), 256))
+    parts = [field(c) for c in spec.columns]
+    return frame.withColumn(ROW_HASH, F.sha2(F.concat(*parts), 256))
 
 
 def one_per_key(frame: DataFrame, key: str) -> DataFrame:
@@ -260,11 +263,13 @@ def merge_silver(
         return MergeCounts(incoming, incoming, 0, 0)
     target = DeltaTable.forPath(spark, path)
     before = target.history(1).collect()[0]["version"]
-    newer = f"n.{BATCH_SEQ} > t.{BATCH_SEQ} AND n.{ROW_HASH} <> t.{ROW_HASH}"
+    newer = f"n.{BATCH_SEQ} > t.{BATCH_SEQ}"
+    changed = f"{newer} AND n.{ROW_HASH} <> t.{ROW_HASH}"
     (
         target.alias("t")
         .merge(frame.alias("n"), f"t.{spec.key} = n.{spec.key}")
-        .whenMatchedUpdateAll(condition=newer)
+        .whenMatchedUpdateAll(condition=changed)
+        .whenMatchedUpdate(condition=newer, set={BATCH_SEQ: f"n.{BATCH_SEQ}"})
         .whenNotMatchedInsertAll()
         .execute()
     )

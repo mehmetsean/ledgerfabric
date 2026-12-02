@@ -1,5 +1,6 @@
 import errno
 import json
+import math
 import os
 import re
 import stat
@@ -54,6 +55,8 @@ def clean(value: object, limit: int = MAX_SHOWN) -> str:
 
 def fits(value: Any, kind: str) -> bool:
     if kind in ("int", "float") and isinstance(value, bool):
+        return False
+    if isinstance(value, float) and not math.isfinite(value):
         return False
     return isinstance(value, TYPES[kind])
 
@@ -333,7 +336,15 @@ def content_problems(
                 if not isinstance(given, dict):
                     problems.append(f"activity {who} parameters must be an object")
                 else:
-                    texts.extend((text_of(spec), True) for spec in given.values())
+                    for key, spec in given.items():
+                        value = param_value(spec)
+                        if value is None:
+                            problems.append(
+                                f"activity {who} parameter {clean(key)} needs a "
+                                "text, number or true or false value"
+                            )
+                        elif isinstance(value, str):
+                            texts.append((value, True))
             if item["type"] == PROCEDURE_TYPE:
                 if procedure_key(properties.get("storedProcedureName")) is None:
                     problems.append(
@@ -367,15 +378,25 @@ def expression_problems(
     ]
 
 
-def text_of(spec: Any) -> str:
-    while isinstance(spec, dict):
-        spec = spec.get("value")
-    return spec if isinstance(spec, str) else ""
+def param_value(spec: Any) -> str | int | float | None:
+    if isinstance(spec, dict):
+        if "value" not in spec:
+            return None
+        spec = spec["value"]
+        if isinstance(spec, dict):
+            inner = spec.get("value")
+            return inner if isinstance(inner, str) else None
+    if isinstance(spec, float) and not math.isfinite(spec):
+        return None
+    if isinstance(spec, (str, int, float)):
+        return spec
+    return None
 
 
-def resolve(value: Any, params: dict[str, Any]) -> Any:
-    while isinstance(value, dict):
-        value = value.get("value")
+def resolve(spec: Any, params: dict[str, Any]) -> Any:
+    value = param_value(spec)
+    if value is None:
+        raise ValueError("parameter needs a text, number or true or false value")
     if not isinstance(value, str):
         return value
     match = PARAM_EXPR.fullmatch(value)

@@ -1,9 +1,12 @@
+import argparse
 import os
 import platform
+import shutil
 import statistics
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from baseline import full_reload
@@ -121,17 +124,39 @@ def can_write(folder: Path) -> bool:
         return False
 
 
+def ranged(low: int, high: int) -> Callable[[str], int]:
+    def parse(text: str) -> int:
+        try:
+            value = int(text)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError("must be a number") from error
+        if not low <= value <= high:
+            raise argparse.ArgumentTypeError(f"must be from {low} to {high}")
+        return value
+
+    return parse
+
+
 def main(argv: list[str]) -> int:
     parser = CleanParser()
-    parser.add_argument("--months", type=int, default=12)
-    parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--months", type=ranged(1, 120), default=12)
+    parser.add_argument("--seed", type=ranged(0, 1_000_000), default=42)
+    parser.add_argument("--runs", type=ranged(1, 20), default=3)
     parser.add_argument("--equality-only", action="store_true")
     parser.add_argument("--work", type=Path, default=None)
     args = parser.parse_args(argv)
-    if args.work is not None and not can_write(args.work):
-        parser.error(WORK_ERROR)
-    work = args.work or Path(tempfile.mkdtemp())
+    if args.work is not None:
+        if not can_write(args.work):
+            parser.error(WORK_ERROR)
+        return run_all(parser, args, args.work)
+    work = Path(tempfile.mkdtemp())
+    try:
+        return run_all(parser, args, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def run_all(parser: CleanParser, args: argparse.Namespace, work: Path) -> int:
     source = work / "source"
     try:
         write_dataset(generate(Params(seed=args.seed, months=args.months)), source)
@@ -142,7 +167,22 @@ def main(argv: list[str]) -> int:
         parser.error(f"--work cannot take the data: {reason}")
     batches, _ = split_batches(source, args.seed)
     specs = load_spec(ROOT / "config" / "tables.json")
+    shared = SparkSession.getActiveSession()
     spark = get_spark(work / "warehouse")
+    try:
+        return compare(spark, args, work, batches, specs)
+    finally:
+        if shared is None:
+            spark.stop()
+
+
+def compare(
+    spark: SparkSession,
+    args: argparse.Namespace,
+    work: Path,
+    batches: list[Batch],
+    specs: dict[str, TableSpec],
+) -> int:
     spark.sparkContext.setLogLevel("ERROR")
     dirs = {m: str(work / f"check_{m}" / "Tables") for m in ("merge", "baseline")}
     for method, tables in dirs.items():

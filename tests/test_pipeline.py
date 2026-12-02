@@ -304,6 +304,8 @@ def test_parameter_unknown_type(kind: Any) -> None:
         ("int", 1.5),
         ("float", "1"),
         ("float", False),
+        ("float", float("nan")),
+        ("float", float("inf")),
         ("bool", 1),
         ("array", {}),
         ("object", []),
@@ -498,6 +500,61 @@ def test_notebook_parameters_must_be_an_object() -> None:
     data = good()
     acts(data)[0]["typeProperties"]["parameters"] = []
     assert validate(data) == ["activity a parameters must be an object"]
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        None,
+        [],
+        {"type": "string"},
+        {"value": None},
+        {"value": []},
+        {"value": {"type": "Expression"}},
+        {"value": {"value": None, "type": "Expression"}},
+        {"value": {"value": 5}},
+        {"value": {"value": {"value": "x"}}},
+        float("nan"),
+        {"value": float("inf")},
+    ],
+)
+def test_a_malformed_notebook_parameter_is_refused(spec: Any) -> None:
+    data = good()
+    acts(data)[0]["typeProperties"]["parameters"] = {"batch_id": spec}
+    assert validate(data) == [
+        "activity a parameter batch_id needs a text, number or true or false value"
+    ]
+    fake = Fake()
+    with refuse("needs a text, number or true or false value"):
+        run_local(data, {}, fake)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("spec", "passed"),
+    [
+        ("x", "x"),
+        (5, 5),
+        (True, True),
+        ({"value": 2.5, "type": "float"}, 2.5),
+        ({"value": {"value": "x", "type": "Expression"}}, "x"),
+    ],
+)
+def test_a_plain_notebook_parameter_is_passed(spec: Any, passed: Any) -> None:
+    data = good()
+    acts(data)[0]["typeProperties"]["parameters"] = {"batch_id": spec}
+    assert validate(data) == []
+    fake = Fake()
+    run_local(data, {}, fake)
+    assert fake.calls[0] == ("id-a", {"batch_id": passed})
+
+
+def test_step_refuses_a_malformed_parameter() -> None:
+    item = task("a")
+    item["typeProperties"]["parameters"] = {"batch_id": {"type": "string"}}
+    record = step(item, {"batch_id": "b1"}, Fake(), None)
+    assert record.status == "Failed"
+    assert record.message == ("parameter needs a text, number or true or false value")
 
 
 def test_other_task_types_need_only_a_failure_path() -> None:
@@ -1083,7 +1140,14 @@ def test_run_refuses_a_parameter_of_the_wrong_type() -> None:
     data["properties"]["parameters"]["n"] = {"type": "int", "defaultValue": 1}
     with refuse("pipeline parameter n is not of type int"):
         run_local(data, {"n": True}, Fake())
-    assert run_local(data, {"n": 3}, Fake()).params == {"batch_id": "b1", "n": 3}
+    data["properties"]["parameters"]["x"] = {"type": "float", "defaultValue": 1.5}
+    with refuse("pipeline parameter x is not of type float"):
+        run_local(data, {"x": float("nan")}, Fake())
+    assert run_local(data, {"n": 3}, Fake()).params == {
+        "batch_id": "b1",
+        "n": 3,
+        "x": 1.5,
+    }
 
 
 def test_run_needs_parameters_without_a_default() -> None:

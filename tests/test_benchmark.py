@@ -1,3 +1,4 @@
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -172,3 +173,102 @@ def test_the_work_probe_makes_the_folder_and_leaves_it_empty(tmp_path: Path) -> 
     work = tmp_path / "new" / "work"
     assert run.can_write(work)
     assert list(work.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "message"),
+    [
+        ("--runs", "0", "must be from 1 to 20"),
+        ("--runs", "21", "must be from 1 to 20"),
+        ("--runs", "x", "must be a number"),
+        ("--months", "0", "must be from 1 to 120"),
+        ("--months", "121", "must be from 1 to 120"),
+        ("--seed", "-1", "must be from 0 to 1000000"),
+    ],
+)
+def test_options_are_range_checked(
+    option: str,
+    value: str,
+    message: str,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(run, "generate", no_start)
+    with pytest.raises(SystemExit) as stop:
+        run.main([option, value])
+    assert stop.value.code == 2
+    err = capsys.readouterr().err
+    assert err.splitlines()[-1].endswith(f"{option}: {message}")
+    assert "Traceback" not in err
+
+
+def made_folders(base: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
+    made: list[Path] = []
+
+    def mkdtemp() -> str:
+        folder = base / f"t{len(made)}"
+        folder.mkdir()
+        made.append(folder)
+        return str(folder)
+
+    monkeypatch.setattr(tempfile, "mkdtemp", mkdtemp)
+    return made
+
+
+def test_the_temp_work_folder_is_removed_after_a_run(
+    spark: SparkSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    patch(monkeypatch, True)
+    made = made_folders(tmp_path, monkeypatch)
+    assert run.main(["--months", "1", "--runs", "1"]) == 0
+    assert len(made) == 1
+    assert not made[0].exists()
+
+
+def test_the_temp_work_folder_is_removed_after_an_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def broken(*args: object) -> None:
+        raise OSError("bad disk")
+
+    monkeypatch.setattr(run, "get_spark", no_start)
+    monkeypatch.setattr(run, "write_dataset", broken)
+    made = made_folders(tmp_path, monkeypatch)
+    with pytest.raises(SystemExit):
+        run.main(["--months", "1"])
+    assert len(made) == 1
+    assert not made[0].exists()
+
+
+def test_a_given_work_folder_is_kept(
+    spark: SparkSession, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    patch(monkeypatch, True)
+    made = made_folders(tmp_path / "unused", monkeypatch)
+    assert run.main(["--months", "1", "--equality-only", "--work", str(tmp_path)]) == 0
+    assert made == []
+    assert (tmp_path / "source" / "manifest.json").is_file()
+
+
+@pytest.mark.parametrize(("shared", "stops"), [(None, [True]), (object(), [])])
+def test_the_run_stops_only_its_own_session_before_the_folder_goes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shared: object,
+    stops: list[bool],
+) -> None:
+    made = made_folders(tmp_path, monkeypatch)
+    stopped: list[bool] = []
+
+    class Session:
+        def stop(self) -> None:
+            stopped.append(made[0].exists())
+
+    monkeypatch.setattr("run.SparkSession.getActiveSession", lambda: shared)
+    monkeypatch.setattr(run, "get_spark", lambda warehouse: Session())
+    monkeypatch.setattr(run, "compare", lambda *args: 0)
+    assert run.main(["--months", "1"]) == 0
+    assert stopped == stops
+    assert not made[0].exists()

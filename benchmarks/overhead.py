@@ -1,16 +1,14 @@
-import argparse
 import os
 import shutil
 import statistics
 import sys
 import tempfile
 import time
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from pyspark.sql import SparkSession
-from run import WORK_ERROR, can_write, frames_equal, machine_line
+from run import WORK_ERROR, can_write, frames_equal, machine_line, ranged
 from synthbiz.generate import Params, generate
 from synthbiz.io import write_dataset
 
@@ -122,19 +120,6 @@ def table_lines(results: dict[str, list[list[float]]]) -> list[str]:
         total = statistics.median(sum(run) for run in runs)
         lines.append(f"| {way} | {last:.2f} | {total:.2f} |")
     return lines
-
-
-def ranged(low: int, high: int) -> Callable[[str], int]:
-    def parse(text: str) -> int:
-        try:
-            value = int(text)
-        except ValueError as error:
-            raise argparse.ArgumentTypeError("must be a number") from error
-        if not low <= value <= high:
-            raise argparse.ArgumentTypeError(f"must be from {low} to {high}")
-        return value
-
-    return parse
 
 
 def main(argv: list[str]) -> int:
