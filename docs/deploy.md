@@ -66,7 +66,7 @@ Limits of the checker:
 
 Limits of the orphan removal, read in the fabric-cicd 1.4.0 code and not run: it visits only item types in `item_type_in_scope`, and the wrapper builds that list from the folders still present. When the last item of a type is removed from the folder, its deployed copy is therefore not removed. The same code also skips orphans of some types, `Lakehouse`, `Warehouse`, `Eventhouse` and `KQLDatabase` among them, unless a feature flag is on, and the wrapper sets no flag.
 
-fabric-cicd is pinned at 1.4.0 in the extra `deploy` and in the dev extra, and `real_api()` imports it inside one function. The tests run the wrapper against a fake workspace that records its calls. One test binds the arguments the wrapper passes to the signatures of the installed fabric-cicd. The CLI has no deploy command and deploys nothing. The wrapper publishes when code calls `deploy` with `real_api()`, which has not been done.
+fabric-cicd is pinned at 1.4.0 in the extra `deploy` and in the dev extra, and `real_api()` imports it inside one function. The tests run the wrapper against a fake workspace that records its calls. One test binds the arguments the wrapper passes to the signatures of the installed fabric-cicd. The CLI has no deploy command and deploys nothing. The wrapper publishes when code calls `deploy` with `real_api()`. The proof script does that behind `--execute` ([proof.md](proof.md)); it has not been run.
 
 ## Schedule file
 

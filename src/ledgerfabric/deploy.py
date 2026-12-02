@@ -457,14 +457,7 @@ def real_api() -> Api:
     )
 
 
-def deploy(
-    api: Api,
-    root: Path,
-    environment: str,
-    workspace_id: str,
-    credential: object,
-    remove_orphans: bool = False,
-) -> None:
+def check_all(root: Path, environment: str) -> None:
     data = load_named(root, PARAMETER_FILE, parse_yaml)
     checked_plan(root, data, environment)
     problems = check_workspace(root)
@@ -473,6 +466,17 @@ def deploy(
     problems = schedule_problems(root)
     if problems:
         raise DeployError(f"{len(problems)} problem(s) in the schedule files")
+
+
+def deploy(
+    api: Api,
+    root: Path,
+    environment: str,
+    workspace_id: str,
+    credential: object,
+    remove_orphans: bool = False,
+) -> None:
+    check_all(root, environment)
     if not GUID.fullmatch(workspace_id):
         raise DeployError("workspace_id is not a GUID")
     if workspace_id == ZERO_GUID:

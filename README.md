@@ -9,6 +9,7 @@ Status: early build. Built today:
 - Warehouse layer: DDL for 7 tables in the schema `dw`, the load procedure `dw.usp_load_ledger`, a T-SQL lint and parse (`ledgerfabric.tsql`) and a DuckDB twin of the load SELECT statements (`ledgerfabric.twin`, `warehouse_twin/`). See [docs/warehouse.md](docs/warehouse.md).
 - Real time layer: a seeded event generator and a Spark stream with a watermark and an insert-only MERGE (`ledgerfabric.stream`), a KQL database script and queryset (not run) with a structure check (`ledgerfabric.kql`), and a DuckDB twin of the queryset numbers (`kql_twin/`). See [docs/realtime.md](docs/realtime.md).
 - Deploy as code: `workspace/parameter.yml` for the environments PPE and PROD, a schedule file in `deploy/`, a parameter checker, a dry run plan (`make plan`) and a wrapper around fabric-cicd that is tested against a fake workspace (`ledgerfabric.deploy`). See [docs/deploy.md](docs/deploy.md).
+- Proof script for a real Fabric workspace: a dry run that prints the plan (`make proof-plan`) and a run behind `--execute` that creates a workspace, deploys, uploads the batch files, runs the pipeline, runs the queryset queries and deletes the workspace in a `finally` block (`ledgerfabric.proof`). It is tested only against a fake Fabric service and has never run on Fabric. See [docs/proof.md](docs/proof.md).
 - Pipeline: the validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`.
 - Operations: ten data quality checks run by `nb_quality` as a pipeline step (`ledgerfabric.quality`), and `OPTIMIZE` and `VACUUM` run by `nb_maintenance` (`ledgerfabric.maintenance`). See [docs/operations.md](docs/operations.md).
 - Security files: workspace role assignment and OneLake data access role files for the REST API, with a shape check (`ledgerfabric.security`, `security/`), and row level security SQL (not run).
@@ -16,7 +17,7 @@ Status: early build. Built today:
 - Checks: the item folder checker (`ledgerfabric.items`), the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, a benchmark script with a full reload baseline and a second script that times the pipeline interpreter against direct notebook calls.
 - Numbers: `scripts/reproduce_readme.py` checks the numbers in this file and in [docs/benchmark.md](docs/benchmark.md), apart from a short list of exempt phrases.
 
-Everything else is planned, including a proof script for a real Fabric workspace. The planned design is in [docs/spec.md](docs/spec.md).
+Everything else is planned. The planned design is in [docs/spec.md](docs/spec.md).
 
 Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 
@@ -81,7 +82,9 @@ In the recorded run, made while other work ran on the machine, at 12 months the 
 - Summary script over local run records: ran locally
 - Parameter file checker, schedule file checker and deploy plan: ran locally
 - fabric-cicd wrapper against a fake workspace: ran locally
+- Proof script dry run and runs against a fake Fabric service: ran locally
 - Deploy with fabric-cicd to a workspace: not run
+- Proof run on Microsoft Fabric: not run
 - Pipeline schedule on Microsoft Fabric: not run
 - Pipeline on Microsoft Fabric: not run
 - Notebooks on Microsoft Fabric: not run
@@ -103,6 +106,7 @@ The same list is on the demo pages, as a table. The pipeline definition is descr
 3. Run the whole flow and write the page `docs/demo/index.html`: `make demo`
 4. Print the deploy plan for both environments: `make plan`
 5. Run the planted failure and write `docs/demo/failure.html`: `make demo-fail` (it passes when the run exits with 1)
+6. Print the plan of the proof script, which sends nothing: `make proof-plan`
 
 The demo pages load nothing from outside and leave out run times, so `make demo` does not change the committed pages. `tests/test_report.py` checks the committed pages for outside links and local paths. A browser check is not part of this repo.
 
@@ -136,6 +140,7 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - DuckDB is another dialect than the Fabric Warehouse. See the limits in [docs/warehouse.md](docs/warehouse.md) and the decisions in [docs/adr/0004-gold-in-lakehouse.md](docs/adr/0004-gold-in-lakehouse.md), [docs/adr/0005-warehouse-business-keys.md](docs/adr/0005-warehouse-business-keys.md) and [docs/adr/0006-local-tsql-strategy.md](docs/adr/0006-local-tsql-strategy.md).
 - The open item facts `fct_ap_open` and `fct_ar_open` are reloaded in full, not by period, because they have no period column.
 - The bronze file hash and period scoped gold from the spec are not built.
+- The proof script has never run on Microsoft Fabric. Its request shapes are read from Microsoft Learn pages or not confirmed at all, the row counts through the SQL endpoint are not coded, and the notebooks are expected to fail on Fabric because no environment with the `ledgerfabric` package is attached. See [docs/proof.md](docs/proof.md).
 - Ties: the row hash breaks ties only inside one batch (the higher hash is kept). Across batches a higher sequence number with different content always wins, whatever the hash. Two loads with the same sequence number and different content keep the row loaded first. The baseline breaks ties inside a batch the same way. The hash input writes each column as its length, a colon and its text, or `-` for null, so a value that holds a separator or a null cannot look like another row (`tests/test_lakehouse.py::test_a_separator_or_null_gives_another_hash`).
 - In silver (`ledgerfabric.lakehouse`), values are checked by their types, and the key and the dates also by their form. An amount such as `12.5` or `12.5x` makes the cast fail and the merge of that table writes nothing (`tests/test_lakehouse.py::test_merge_rejects_a_malformed_amount`).
 - In `ledgerfabric.lakehouse`, an empty field is read as null and the merge stores it, also over a good value (`tests/test_lakehouse.py::test_an_empty_field_replaces_a_good_value_with_null`).
