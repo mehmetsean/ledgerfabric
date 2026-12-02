@@ -34,7 +34,7 @@ Credentials come only from these environment variables:
 - `FABRIC_CLIENT_SECRET`: a client secret of that service principal
 - `FABRIC_CAPACITY_ID`: the capacity to put the workspace on, a GUID
 
-A missing or blank variable gives one line that names the missing variables, never their values, and exit code 2. So does a value that is not a GUID, and so does a set `FABRIC_API_ROOT_URL` or `DEFAULT_API_ROOT_URL`, which fabric-cicd reads to send its requests to another address (`tests/test_proof.py::test_credential_problems_exit_2_before_any_request`). `--confirm` must repeat the capacity id, and the run prints the capacity and the new workspace name as its first line (`tests/test_proof.py::test_the_confirm_value_must_repeat_the_capacity`). The secret is sent only in the token request body; tests check that it is in no printed line and no evidence file (`tests/test_proof_run.py::test_a_full_run_against_the_fake_passes_and_cleans_up`). An Azure CLI login is not coded.
+A missing or blank variable gives one line that names the missing variables, never their values, and exit code 2. So does a value that is not a GUID, and so does a set `FABRIC_API_ROOT_URL` or `DEFAULT_API_ROOT_URL`, which fabric-cicd reads to send its requests to another address (`tests/test_proof.py::test_credential_problems_exit_2_before_any_request`). `--confirm` must repeat the capacity id (`tests/test_proof.py::test_the_confirm_value_must_repeat_the_capacity`), and the run prints the capacity and the new workspace name as its first line (`tests/test_proof_run.py::test_a_full_run_against_the_fake_passes_and_cleans_up`). The secret is sent only in the token request body; tests check that it is in no printed line and no evidence file (`tests/test_proof_run.py::test_a_full_run_against_the_fake_passes_and_cleans_up`). An Azure CLI login is not coded.
 
 Before the first request the run checks the workspace folder with the same checks as the deploy wrapper (`tests/test_proof.py::test_a_broken_workspace_folder_stops_before_any_request`), that fabric-cicd can be imported (`tests/test_proof.py::test_a_missing_fabric_cicd_stops_before_any_request`), the `--files` folder and the `--evidence` folder (see below). Any problem there ends the run with exit code 2 and no request.
 
@@ -47,7 +47,7 @@ cp config/tables.json out/proof-files/schema/
 .venv/bin/python -c "from pathlib import Path; from ledgerfabric.batches import split_batches, write_batch_files; b, _ = split_batches(Path('out/synthbiz'), seed=42); write_batch_files(b[0], Path('out/proof-files/batches'))"
 ```
 
-These commands were not run as part of a proof run; the batch splitter and writer are the ones the tests and `make demo` use.
+These commands were run once by hand in a scratch folder, and the folder they made passed the files check with 6 files; no script in this repo runs them. They use the batch splitter and writer that the tests and `make demo` use.
 
 The steps, in order:
 
