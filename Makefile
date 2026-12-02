@@ -1,30 +1,33 @@
 VENV ?= .venv
 
-.PHONY: setup lint types dashes test all demo demo-fail plan
+.PHONY: setup lint types dashes numbers test all demo demo-fail plan
 
 setup:
-	uv venv --clear --python 3.13 $(VENV)
-	uv pip install --python $(VENV)/bin/python -e ".[dev]"
+	uv venv --clear --python 3.13 "$(VENV)"
+	uv pip install --python "$(VENV)/bin/python" -e ".[dev]"
 
 lint:
-	. $(VENV)/bin/activate && ruff check . && ruff format --check .
+	. "$(VENV)/bin/activate" && ruff check . && ruff format --check .
 
 types:
-	. $(VENV)/bin/activate && mypy --strict src tests scripts
+	. "$(VENV)/bin/activate" && mypy --strict src tests scripts
 
 dashes:
 	@! LC_ALL=C git grep -nIP --untracked '\xe2\x80[\x93\x94]' -- . && echo dash check ok
 
-test:
-	. $(VENV)/bin/activate && pytest
+numbers:
+	. "$(VENV)/bin/activate" && python scripts/reproduce_readme.py --check
 
-all: lint types dashes test
+test:
+	. "$(VENV)/bin/activate" && pytest
+
+all: lint types dashes numbers test
 
 demo:
-	. $(VENV)/bin/activate && python scripts/demo.py --stable
+	. "$(VENV)/bin/activate" && python scripts/demo.py --stable
 
 demo-fail:
-	. $(VENV)/bin/activate && python scripts/demo.py --stable --fail; test $$? -eq 1
+	. "$(VENV)/bin/activate" && python scripts/demo.py --stable --fail; test $$? -eq 1
 
 plan:
-	. $(VENV)/bin/activate && python -m ledgerfabric.deploy workspace
+	. "$(VENV)/bin/activate" && python -m ledgerfabric.deploy workspace

@@ -27,6 +27,7 @@ def get_spark(warehouse: Path) -> SparkSession:
             "org.apache.spark.sql.delta.catalog.DeltaCatalog",
         )
         .config("spark.sql.shuffle.partitions", "2")
+        .config("spark.sql.sources.parallelPartitionDiscovery.parallelism", "2")
         .config("spark.sql.session.timeZone", "UTC")
         .config("spark.sql.ansi.enabled", "true")
         .config("spark.ui.enabled", "false")
@@ -83,7 +84,7 @@ def run_notebook(
     folder: Path, root: Path, spark: SparkSession, params: dict[str, Any]
 ) -> dict[str, Any]:
     try:
-        text = (folder / "notebook-content.py").read_text(encoding="utf-8")
+        text = (folder / "notebook-content.py").read_text(encoding="utf-8-sig")
     except OSError as error:
         raise NotebookError(f"cannot read notebook: {error.strerror}") from error
     except UnicodeDecodeError as error:

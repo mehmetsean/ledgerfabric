@@ -7,6 +7,7 @@ PINS = {
     "delta-spark": "4.1.0",
     "sqlglot": "30.35.0",
     "duckdb": "2.0.1",
+    "py4j": "0.10.9.9",
 }
 JDK_MAJOR = 21
 PYTHON_MINOR = (3, 13)

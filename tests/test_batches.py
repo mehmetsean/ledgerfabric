@@ -190,6 +190,21 @@ def test_empty_source_gives_no_batches(tmp_path: Path):
             "journal_lines.csv has no column memo",
         ),
         ("ar_invoices", "", "ar_invoices.csv has no column invoice_id"),
+        (
+            "ar_invoices",
+            'invoice_id,invoice_date\n"A1"x,2025-01-01\n',
+            "ar_invoices.csv is not valid csv: ',' expected after '\"'",
+        ),
+        (
+            "ar_invoices",
+            'invoice_id,invoice_date\nA1,"2025-01-01\n',
+            "ar_invoices.csv is not valid csv: unexpected end of data",
+        ),
+        (
+            "ar_invoices",
+            "invoice_id,invoice_date,invoice_date\nA1,x,2025-01-01\n",
+            "ar_invoices.csv names a column twice",
+        ),
     ],
 )
 def test_bad_csv_shapes(tmp_path: Path, table: str, text: str, message: str):

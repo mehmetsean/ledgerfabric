@@ -9,3 +9,13 @@
 - Benchmark script and full reload baseline (equality check and small timing run).
 - Pipeline item with validator and local interpreter (failure path), report page, make demo and make demo-fail.
 - Warehouse item with DDL for 7 tables and the load procedure, T-SQL lint and parse, DuckDB twin of the load selects, and a stored procedure step in the pipeline that runs the twin locally.
+- Real time layer: event generator, Spark stream with a watermark and an insert-only MERGE, stream notebook, Eventhouse, KQL database and queryset items (KQL not run), KQL structure check and DuckDB twin of the queryset numbers.
+- Operations: data quality notebook as a pipeline step, table maintenance notebook (`OPTIMIZE`, `VACUUM`), role assignment and data access role files with a shape check, row level security SQL (not run) and a summary script over local run records.
+- The write steps and the quality step refuse a session that skips missing or corrupt files.
+- The bronze load checks all batch files before the first write and reads doubled quotes and line feeds inside values; the batch splitter refuses broken quotes and a repeated column name.
+- The silver merge, the gold build and the full reload baseline refuse a session without ANSI mode.
+- The bronze load, the silver merge and the full reload baseline refuse a null or blank key; the silver merge and the baseline refuse a date not in the form YYYY-MM-DD.
+- Number check (`scripts/reproduce_readme.py --check`, `make numbers`) for README.md and docs/benchmark.md, with a record of timing runs in `benchmarks/measured.json`.
+- Benchmark page rewritten from a new run of 12 months, and a script that times the pipeline interpreter against direct notebook calls.
+- Third-party notices list the packages the dependencies need, the downloaded jars and the CI tools.
+- The benchmark scripts refuse a `--work` folder they cannot write, `benchmarks/run.py` says when its data folder is already used, and the demo reports an `--out` path it cannot write in an error line; the number check sees number words next to an underscore or a digit and refuses merge or full reload times below 1 second.

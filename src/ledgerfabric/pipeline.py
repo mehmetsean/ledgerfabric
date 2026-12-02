@@ -126,7 +126,7 @@ def read_file(path: Path, label: str, cap: int = MAX_BYTES) -> bytes:
 
 def parse_json(raw: bytes, label: str) -> Any:
     try:
-        return json.loads(raw.decode("utf-8"), object_pairs_hook=no_duplicates)
+        return json.loads(raw.decode("utf-8-sig"), object_pairs_hook=no_duplicates)
     except UnicodeDecodeError as error:
         raise PipelineError(f"{label} is not valid UTF-8") from error
     except RecursionError as error:

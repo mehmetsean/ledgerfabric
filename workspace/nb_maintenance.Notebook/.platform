@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Notebook",
+    "displayName": "nb_maintenance",
+    "description": "OPTIMIZE and VACUUM on the Delta tables"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "97cdcf92-118e-4a21-b32a-1e7866850b7f"
+  }
+}

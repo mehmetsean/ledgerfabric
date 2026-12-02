@@ -3,7 +3,9 @@ import re
 from pathlib import Path
 
 import pytest
-from demo import ROOT, check_target, count_arg, main, write_page
+from demo import ROOT, check_target, count_arg, main, run_all, write_page
+
+from path_tools import unusable
 
 PAGES = ROOT / "docs" / "demo"
 
@@ -63,6 +65,30 @@ def test_count_arg_accepts_the_limits() -> None:
     assert [parse("1"), parse("3")] == [1, 3]
 
 
+@pytest.mark.parametrize(("shared", "stops"), [(None, 1), (object(), 0)])
+def test_the_run_stops_only_a_session_that_it_started(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    shared: object,
+    stops: int,
+) -> None:
+    stopped: list[str] = []
+
+    class Session:
+        def stop(self) -> None:
+            stopped.append("stop")
+
+    def broken(*args: object) -> None:
+        raise ValueError("planted")
+
+    monkeypatch.setattr("demo.SparkSession.getActiveSession", lambda: shared)
+    monkeypatch.setattr("demo.get_spark", lambda warehouse: Session())
+    monkeypatch.setattr("demo.run_batches", broken)
+    with pytest.raises(ValueError, match="planted"):
+        run_all(1, 42, False, tmp_path)
+    assert len(stopped) == stops
+
+
 @pytest.fixture
 def here(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.chdir(tmp_path)
@@ -113,6 +139,17 @@ def test_failed_write_leaves_the_old_file_and_no_temp_file(
     assert sorted(p.name for p in here.iterdir()) == ["p.html"]
 
 
+@pytest.mark.parametrize("kind", ["locked", "long"])
+def test_a_path_that_cannot_be_read_is_refused_before_the_run(
+    kind: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with unusable(tmp_path, kind) as folder:
+        assert main(["--out", str(folder / "p.html")]) == 2
+    err = capsys.readouterr().err
+    assert err.startswith("error: cannot write ")
+    assert len(err.splitlines()) == 1
+
+
 def test_unwritable_folder(here: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def broken(**kwargs: object) -> tuple[int, str]:
         raise OSError(13, "Permission denied")
@@ -135,3 +172,30 @@ def test_hostile_path_is_escaped(
 ) -> None:
     assert main(["--out", "\x1b[31m/p.html"]) == 2
     assert capsys.readouterr().err == "error: folder \\x1b[31m does not exist\n"
+
+
+@pytest.mark.parametrize(
+    "out, records",
+    [
+        ("new.json", "new.json"),
+        ("new.json", "./sub/../new.json"),
+        ("new.json", "NEW.json"),
+        ("caf\u00e9.json", "cafe\u0301.json"),
+    ],
+)
+def test_one_name_for_both_files_is_refused_before_the_run(
+    here: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    out: str,
+    records: str,
+) -> None:
+    def no_run(*args: object) -> None:
+        raise AssertionError("the run started")
+
+    monkeypatch.setattr("demo.run_all", no_run)
+    Path("sub").mkdir()
+    assert main(["--out", out, "--records", str(here / records)]) == 2
+    expected = "error: --out and --records must name two different files\n"
+    assert capsys.readouterr().err == expected
+    assert [p.name for p in here.iterdir()] == ["sub"]

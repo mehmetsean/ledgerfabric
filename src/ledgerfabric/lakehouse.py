@@ -1,4 +1,7 @@
+import csv
+import io
 import json
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -9,11 +12,20 @@ from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
 from ledgerfabric.items import no_duplicates
+from ledgerfabric.pipeline import clean
+from ledgerfabric.session import refuse_lax_casts, refuse_skipping
 
 ROW_HASH = "_row_hash"
 BATCH_SEQ = "_batch_seq"
 SEPARATOR = "\x1f"
 NULL_MARK = "\x00"
+OTHER_VALUES = (
+    "Spark reads other values than the file holds, check quotes and line ends"
+)
+EDGE_SPACE = "(?U)^\\s|\\s\\z"
+DATE_FORM = "^[0-9]{4}-[0-9]{2}-[0-9]{2}\\z"
+
+Values = tuple[str | None, ...]
 
 
 class SpecError(Exception):
@@ -21,6 +33,14 @@ class SpecError(Exception):
 
 
 class SchemaDriftError(Exception):
+    pass
+
+
+class BatchFileError(Exception):
+    pass
+
+
+class BadValueError(Exception):
     pass
 
 
@@ -47,14 +67,15 @@ class MergeCounts:
 
 def load_spec(path: Path) -> dict[str, TableSpec]:
     try:
-        raw = json.loads(
-            path.read_text(encoding="utf-8"), object_pairs_hook=no_duplicates
-        )
+        text = path.read_text(encoding="utf-8-sig")
+        raw = json.loads(text, object_pairs_hook=no_duplicates)
     except OSError as error:
         raise SpecError(f"cannot read spec: {error.strerror}") from error
     except UnicodeDecodeError as error:
         raise SpecError(f"spec is not valid UTF-8: {error}") from error
-    except (ValueError, RecursionError) as error:
+    except RecursionError as error:
+        raise SpecError("spec is not valid JSON: nested too deep") from error
+    except ValueError as error:
         raise SpecError(f"spec is not valid JSON: {error}") from error
     if not isinstance(raw, dict) or not raw:
         raise SpecError("spec must be an object with at least one table")
@@ -105,7 +126,96 @@ def rows_to_frame(
     )
 
 
+def csv_frame(spark: SparkSession, source: str) -> DataFrame:
+    reader = spark.read.option("header", True).option("inferSchema", False)
+    reader = reader.option("quote", '"').option("escape", '"')
+    reader = reader.option("multiLine", True).option("mode", "FAILFAST")
+    return reader.csv(source)
+
+
+def check_header(header: list[str], columns: list[str]) -> None:
+    if len(set(header)) != len(header):
+        raise BatchFileError("the header names a column twice")
+    missing = ", ".join(sorted(set(columns) - set(header)))
+    unexpected = ", ".join(sorted(set(header) - set(columns)))
+    if missing or unexpected:
+        raise BatchFileError(
+            "columns differ from the table spec, "
+            f"missing: {clean(missing or 'none')}, "
+            f"unexpected: {clean(unexpected or 'none')}"
+        )
+
+
+def bad_key(value: str) -> bool:
+    return not value or value.strip() != value
+
+
+def key_message(key: str) -> str:
+    return f"the key {key} is empty or has white space at an end"
+
+
+def parse_csv(
+    raw: bytes, columns: list[str], key: str
+) -> tuple[list[str], list[Values]]:
+    try:
+        text = raw.decode("utf-8-sig")
+        reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+        header = next(reader, [])
+        check_header(header, columns)
+        rows = []
+        for row in reader:
+            if not row:
+                continue
+            if len(row) != len(header):
+                raise BatchFileError(
+                    f"line {reader.line_num} has {len(row)} fields, "
+                    f"the header has {len(header)}"
+                )
+            if bad_key(row[header.index(key)]):
+                raise BatchFileError(f"line {reader.line_num}: {key_message(key)}")
+            rows.append(tuple(value or None for value in row))
+    except UnicodeDecodeError as error:
+        raise BatchFileError(f"is not valid UTF-8: {error}") from error
+    except csv.Error as error:
+        raise BatchFileError(f"is not valid csv: {error}") from error
+    return header, rows
+
+
+def read_batch_file(
+    spark: SparkSession, source: str, columns: list[str], key: str
+) -> DataFrame:
+    label = clean("/".join(source.split("/")[-2:]))
+    found = spark.read.format("binaryFile").load(source).select("content").collect()
+    if len(found) != 1:
+        raise BatchFileError(f"{label}: is not one file with content")
+    try:
+        header, rows = parse_csv(bytes(found[0][0]), columns, key)
+    except BatchFileError as error:
+        raise BatchFileError(f"{label}: {error}") from error
+    frame = csv_frame(spark, source)
+    same = frame.columns == header
+    if not same or Counter(map(tuple, frame.collect())) != Counter(rows):
+        raise BatchFileError(f"{label}: {OTHER_VALUES}")
+    return frame
+
+
+def refuse_bad_values(frame: DataFrame, spec: TableSpec, name: str) -> None:
+    key = F.col(spec.key).cast("string")
+    bad = key.isNull() | (key == "") | key.rlike(EDGE_SPACE)
+    checks = {key_message(spec.key): bad}
+    for column, dtype in spec.columns.items():
+        if dtype == "date":
+            text = F.col(column).cast("string")
+            bad = text.isNotNull() & ~text.rlike(DATE_FORM)
+            checks[f"the date {column} is not in the form YYYY-MM-DD"] = bad
+    found = frame.agg(*[F.count(F.when(c, 1)) for c in checks.values()]).collect()
+    for message, count in zip(checks, found[0], strict=True):
+        if count:
+            raise BadValueError(f"{name}: {count} rows: {message}")
+
+
 def cast_strings(frame: DataFrame, spec: TableSpec) -> DataFrame:
+    refuse_lax_casts(frame.sparkSession)
     for name, dtype in frame.dtypes:
         wanted = spec.columns.get(name)
         if dtype == "string" and wanted and wanted != "string":
@@ -134,10 +244,13 @@ def merge_silver(
     batch: DataFrame,
     sequence: int,
 ) -> MergeCounts:
+    refuse_skipping(spark)
+    refuse_lax_casts(spark)
     typed = cast_strings(batch, spec)
     drift = check_schema(typed, spec.columns)
     if drift:
         raise SchemaDriftError(f"{name}: {drift}")
+    refuse_bad_values(batch, spec, name)
     frame = add_hash(typed.select(*spec.columns), spec)
     frame = one_per_key(frame, spec.key).withColumn(BATCH_SEQ, F.lit(sequence))
     incoming = frame.count()
@@ -172,6 +285,9 @@ def save_gold(frame: DataFrame, tables: str, name: str) -> int:
 
 
 def build_gold(spark: SparkSession, tables: str) -> dict[str, int]:
+    refuse_skipping(spark)
+    refuse_lax_casts(spark)
+
     def silver(name: str) -> DataFrame:
         return spark.read.format("delta").load(f"{tables}/silver_{name}")
 

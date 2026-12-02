@@ -1,0 +1,39 @@
+{
+  "format": "ledgerfabric-bench-1",
+  "date": "2026-11-27",
+  "machine": "Darwin arm64, 10 cores, Python 3.13.13, Spark 4.1.0 local[2]",
+  "commit": "794db32",
+  "seed": 42,
+  "runs": 3,
+  "other_work": true,
+  "sizes": [
+    {
+      "months": 12,
+      "batches": 12,
+      "load_end": [26.51, 18.64, 12.96],
+      "merge": {
+        "last_batch_s": 12.62,
+        "sequence_s": 112.32,
+        "input_rows_per_s": 19,
+        "delta_files": 117
+      },
+      "baseline": {
+        "last_batch_s": 8.66,
+        "sequence_s": 78.94,
+        "input_rows_per_s": 26,
+        "delta_files": 96
+      }
+    }
+  ],
+  "overhead": {
+    "commit": "794db32",
+    "months": 3,
+    "seed": 42,
+    "runs": 1,
+    "load_start": [11.93, 15.53, 12.51],
+    "load_end": [19.82, 18.22, 14.48],
+    "pipeline": {"last_batch_s": 20.76, "sequence_s": 62.46},
+    "direct": {"last_batch_s": 18.1, "sequence_s": 56.4},
+    "interpreter_ms": 0.08
+  }
+}

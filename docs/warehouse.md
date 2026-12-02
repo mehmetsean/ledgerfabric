@@ -87,6 +87,7 @@ Check: `tests/tsql/` has one file per rule and one clean file. `tests/test_tsql.
 
 ## Twin limits
 
+- The gold rows are inserted into DuckDB one by one, with no row cap. Speed is not measured.
 - The twin holds the SELECT statements only. The `MERGE`, `DELETE` and `INSERT` logic around them is not run anywhere.
 - The twin does not enforce `NOT NULL` or key rules. A NULL date in gold gives a NULL row in the `dim_date` twin and a duplicate invoice stays duplicated (`tests/test_warehouse.py::test_twin_on_hand_built_rows_gives_hand_derived_tables`). On the fixture the twin output has no NULL (`tests/test_warehouse.py::test_twin_output_of_the_fixture_has_no_null`).
 - The real procedure has `NOT NULL` columns, so a NULL `due_date` in gold would make it fail on the `dim_date` and `fct_ap_open` inserts. The twin does not show this.

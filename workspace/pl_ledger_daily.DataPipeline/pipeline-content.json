@@ -105,6 +105,31 @@
         }
       },
       {
+        "name": "nb_quality",
+        "type": "TridentNotebook",
+        "dependsOn": [
+          {
+            "activity": "wh_load_ledger",
+            "dependencyConditions": [
+              "Succeeded"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "notebookId": "6fd3b299-3995-40c5-a080-aa2fcfd58c3b",
+          "workspaceId": "00000000-0000-0000-0000-000000000000",
+          "parameters": {
+            "batch_id": {
+              "value": {
+                "value": "@pipeline().parameters.batch_id",
+                "type": "Expression"
+              },
+              "type": "string"
+            }
+          }
+        }
+      },
+      {
         "name": "fail_bronze",
         "type": "Fail",
         "dependsOn": [
@@ -166,6 +191,22 @@
         "typeProperties": {
           "message": "Step wh_load_ledger failed for batch @{pipeline().parameters.batch_id}",
           "errorCode": "LF_WAREHOUSE"
+        }
+      },
+      {
+        "name": "fail_quality",
+        "type": "Fail",
+        "dependsOn": [
+          {
+            "activity": "nb_quality",
+            "dependencyConditions": [
+              "Failed"
+            ]
+          }
+        ],
+        "typeProperties": {
+          "message": "Step nb_quality failed for batch @{pipeline().parameters.batch_id}",
+          "errorCode": "LF_QUALITY"
         }
       }
     ]

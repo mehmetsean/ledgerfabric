@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "KQLQueryset",
+    "displayName": "qs_events",
+    "description": "Counts and totals of the journal line events"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "eb83c5bd-8f58-4a6d-9d35-716028d37e4b"
+  }
+}

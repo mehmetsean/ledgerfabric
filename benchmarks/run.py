@@ -1,4 +1,3 @@
-import argparse
 import os
 import platform
 import statistics
@@ -21,10 +20,16 @@ from ledgerfabric.lakehouse import (
     merge_silver,
     rows_to_frame,
 )
+from ledgerfabric.monitor import CleanParser
+from ledgerfabric.pipeline import clean
 from ledgerfabric.shim import get_spark
 
 ROOT = Path(__file__).resolve().parent.parent
 GOLD = ["gold_trial_balance", "gold_ar_open_items", "gold_ap_open_items"]
+WORK_ERROR = "--work must be a folder that can be written"
+USED_ERROR = (
+    "--work is already used: its source entry must be missing or an empty folder"
+)
 
 
 def make_bronze(
@@ -107,18 +112,34 @@ def machine_line(spark: SparkSession) -> str:
     )
 
 
+def can_write(folder: Path) -> bool:
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder):
+            return True
+    except (OSError, ValueError):
+        return False
+
+
 def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser()
+    parser = CleanParser()
     parser.add_argument("--months", type=int, default=12)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--equality-only", action="store_true")
     parser.add_argument("--work", type=Path, default=None)
     args = parser.parse_args(argv)
+    if args.work is not None and not can_write(args.work):
+        parser.error(WORK_ERROR)
     work = args.work or Path(tempfile.mkdtemp())
-    work.mkdir(parents=True, exist_ok=True)
     source = work / "source"
-    write_dataset(generate(Params(seed=args.seed, months=args.months)), source)
+    try:
+        write_dataset(generate(Params(seed=args.seed, months=args.months)), source)
+    except FileExistsError:
+        parser.error(USED_ERROR)
+    except OSError as error:
+        reason = clean(error.strerror or error, 100)
+        parser.error(f"--work cannot take the data: {reason}")
     batches, _ = split_batches(source, args.seed)
     specs = load_spec(ROOT / "config" / "tables.json")
     spark = get_spark(work / "warehouse")
@@ -127,7 +148,7 @@ def main(argv: list[str]) -> int:
     for method, tables in dirs.items():
         run_method(spark, tables, batches, specs, method)
     if not frames_equal(spark, dirs["merge"], dirs["baseline"], specs):
-        print("silver or gold differs between merge and full reload")
+        print("silver or gold is empty or differs between merge and full reload")
         return 1
     print(f"equality ok: {len(batches)} batches, seed {args.seed}")
     if args.equality_only:

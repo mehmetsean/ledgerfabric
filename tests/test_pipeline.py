@@ -108,16 +108,19 @@ def test_repo_pipeline_is_valid_and_ordered() -> None:
         "nb_silver_merge",
         "nb_gold_build",
         "wh_load_ledger",
+        "nb_quality",
         "fail_bronze",
         "fail_silver",
         "fail_gold",
         "fail_warehouse",
+        "fail_quality",
     ]
     assert list(data["properties"]["parameters"]) == ["batch_id", "environment"]
     order = topological_order(acts(data))
     assert order.index("nb_bronze_load") < order.index("nb_silver_merge")
     assert order.index("nb_silver_merge") < order.index("nb_gold_build")
     assert order.index("nb_gold_build") < order.index("wh_load_ledger")
+    assert order.index("wh_load_ledger") < order.index("nb_quality")
 
 
 def test_missing_file(tmp_path: Path) -> None:
@@ -212,31 +215,31 @@ def test_file_input_is_accepted(tmp_path: Path) -> None:
 
 
 def test_clean_escapes_and_truncates() -> None:
-    value = "\x1b[31m" + "‮" + "x" * 500
+    value = "\x1b[31m" + "\u202e" + "x" * 500
     shown = clean(value)
     assert shown == "\\x1b[31m\\u202e" + "x" * 74 + "..."
     assert "\x1b" not in shown
-    assert "‮" not in shown
+    assert "\u202e" not in shown
     assert clean("plain") == "plain"
-    assert clean("a b") == "a\\u2028b"
+    assert clean("a\u2028b") == "a\\u2028b"
     assert clean("x" * 10, 10) == "x" * 10
 
 
 def test_hostile_text_is_escaped_in_every_problem() -> None:
-    evil = "\x1b[31m‮" + "y" * 300
+    evil = "\x1b[31m\u202e" + "y" * 300
     data = good()
     acts(data)[1]["name"] = evil
     acts(data)[3]["dependsOn"] = [depend(evil, "Failed")]
     acts(data)[0]["dependsOn"] = [depend("zz" + evil)]
     for problem in validate(data):
         assert "\x1b" not in problem
-        assert "‮" not in problem
+        assert "\u202e" not in problem
         assert len(problem) < 400
     assert validate(data) != []
 
 
 def test_hostile_text_is_escaped_in_run_errors() -> None:
-    evil = "\x1b[31m‮"
+    evil = "\x1b[31m\u202e"
     with refuse("unknown pipeline parameter \\x1b[31m\\u202e"):
         run_local(good(), {evil: "1"}, Fake())
     data = good()
