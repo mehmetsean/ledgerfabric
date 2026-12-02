@@ -1,6 +1,8 @@
 import http.client
 import json
 import re
+import socket
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -30,6 +32,9 @@ CHUNK = 65536
 MAX_REPLY = 4 * 1024 * 1024
 POLL_SECONDS = 30
 MIN_WAIT = 5
+RETRY_STATUSES = (429, 500, 502, 503, 504)
+RETRY_SECONDS = 120.0
+RETRY_WAIT = 10
 TOKEN_MARGIN = 300.0
 MAX_TOKEN_LIFE = 86400
 
@@ -51,7 +56,7 @@ class Request:
 class Reply:
     status: int
     headers: dict[str, str]
-    body: bytes
+    body: bytes = field(repr=False)
 
 
 class Transport(Protocol):
@@ -87,46 +92,85 @@ def split_url(url: str) -> tuple[str, str]:
     return host, path + (f"?{parts.query}" if parts.query else "")
 
 
+class Watch(Protocol):
+    def start(self) -> None: ...
+
+    def cancel(self) -> None: ...
+
+
+def watchdog(seconds: float, action: Callable[[], None]) -> Watch:
+    timer = threading.Timer(seconds, action)
+    timer.daemon = True
+    return timer
+
+
 class HttpTransport:
     def __init__(
         self,
         connect: Callable[..., Any] = http.client.HTTPSConnection,
         clock: Callable[[], float] = time.monotonic,
         cap: int = MAX_REPLY,
+        timer: Callable[[float, Callable[[], None]], Watch] = watchdog,
     ) -> None:
         self.connect = connect
         self.clock = clock
         self.cap = cap
+        self.timer = timer
 
     def send(self, request: Request) -> Reply:
         host, target = split_url(request.url)
         deadline = self.clock() + request.timeout
+        late = f"{request.method} {host} timed out"
+        fired = threading.Event()
+        watch: Watch | None = None
         conn = self.connect(host, 443, timeout=request.timeout)
+
+        def left(sock: Any) -> None:
+            rest = deadline - self.clock()
+            if rest <= 0 or fired.is_set():
+                raise ProofError(late)
+            sock.settimeout(rest)
+
         try:
+            conn.connect()
+            sock = conn.sock
+
+            def cut() -> None:
+                fired.set()
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+            watch = self.timer(max(deadline - self.clock(), 0.0), cut)
+            watch.start()
+            left(sock)
             conn.request(
                 request.method, target, body=request.body, headers=request.headers
             )
-            sock = conn.sock
+            left(sock)
             reply = conn.getresponse()
             data = bytearray()
             while True:
-                left = deadline - self.clock()
-                if left <= 0:
-                    raise ProofError(f"{request.method} {host} timed out")
-                if sock is not None:
-                    sock.settimeout(left)
-                chunk = reply.read(min(CHUNK, self.cap + 1 - len(data)))
+                left(sock)
+                chunk = reply.read1(min(CHUNK, self.cap + 1 - len(data)))
                 if not chunk:
                     break
                 data += chunk
                 if len(data) > self.cap:
                     raise ProofError(f"reply from {host} is over {self.cap} bytes")
+            if fired.is_set():
+                raise ProofError(late)
             headers = {str(k).lower(): str(v) for k, v in reply.getheaders()}
             return Reply(int(reply.status), headers, bytes(data))
-        except (OSError, http.client.HTTPException) as error:
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            if fired.is_set() or isinstance(error, TimeoutError):
+                raise ProofError(late) from None
             name = type(error).__name__
             raise ProofError(f"{request.method} {host} failed: {name}") from None
         finally:
+            if watch is not None:
+                watch.cancel()
             conn.close()
 
 
@@ -243,16 +287,26 @@ def call(
     body: object = None,
     raw: bytes | None = None,
     scope: str = FABRIC_SCOPE,
+    until: float | None = None,
 ) -> Reply:
-    token, _ = ctx.tokens.get(scope)
-    headers = {"Authorization": f"Bearer {token}"}
+    stop = ctx.clock() + RETRY_SECONDS if until is None else until
     data = raw
     if body is not None:
         data = json.dumps(body).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    if scope == STORAGE_SCOPE:
-        headers["x-ms-version"] = ONELAKE_VERSION
-    reply = ctx.transport.send(Request(method, url, headers, data, CALL_TIMEOUT))
+    while True:
+        token, _ = ctx.tokens.get(scope)
+        headers = {"Authorization": f"Bearer {token}"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        if scope == STORAGE_SCOPE:
+            headers["x-ms-version"] = ONELAKE_VERSION
+        reply = ctx.transport.send(Request(method, url, headers, data, CALL_TIMEOUT))
+        if method != "GET" or reply.status not in RETRY_STATUSES:
+            break
+        wait = retry_after(reply, RETRY_WAIT)
+        if ctx.clock() + wait >= stop:
+            break
+        ctx.sleep(wait)
     if reply.status not in ok:
         raise ProofError(f"{what} failed: HTTP {reply.status}{error_code(reply)}")
     return reply

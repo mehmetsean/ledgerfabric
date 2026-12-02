@@ -133,7 +133,7 @@ def poll_job(
             minutes = int(JOB_DEADLINE // 60)
             raise ProofError(f"the pipeline job did not finish in {minutes} minutes")
         ctx.sleep(min(wait, left))
-        reply = call(ctx, "GET", url, "job status")
+        reply = call(ctx, "GET", url, "job status", until=deadline)
         data = reply_json(reply, "job status reply")
         status = data.get("status") if isinstance(data, dict) else None
         if isinstance(data, dict) and status in FINISHED:

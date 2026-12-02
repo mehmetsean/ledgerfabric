@@ -79,6 +79,24 @@ def no_sockets(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
 
 
+@pytest.fixture
+def loopback_only(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    real = socket.socket.connect
+
+    def local(sock: socket.socket, address: Any) -> None:
+        if not (isinstance(address, tuple) and address[0] == "127.0.0.1"):
+            raise AssertionError("a proof test tried to use the network")
+        real(sock, address)
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("a proof test tried to use the network")
+
+    monkeypatch.setattr(socket.socket, "connect", local)
+    for name in ("connect_ex", "sendto", "sendmsg"):
+        monkeypatch.setattr(socket.socket, name, refuse)
+    yield
+
+
 class Clock:
     def __init__(self) -> None:
         self.t = 5000.0

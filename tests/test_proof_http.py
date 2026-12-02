@@ -50,9 +50,14 @@ class Clock:
 class FakeSock:
     def __init__(self) -> None:
         self.timeouts: list[float] = []
+        self.shut = 0
 
     def settimeout(self, value: float) -> None:
         self.timeouts.append(value)
+
+    def shutdown(self, how: int) -> None:
+        self.shut += 1
+        raise OSError("not connected")
 
 
 class FakeResponse:
@@ -60,16 +65,38 @@ class FakeResponse:
         self.chunks = chunks
         self.clock = clock
         self.step = step
+        self.fire = False
         self.status = 200
         self.sizes: list[int] = []
 
-    def read(self, size: int) -> bytes:
+    def read1(self, size: int) -> bytes:
+        if self.fire:
+            FakeWatch.made[-1].action()
         self.sizes.append(size)
         self.clock.t += self.step
         return self.chunks.pop(0) if self.chunks else b""
 
     def getheaders(self) -> list[tuple[str, str]]:
         return [("Retry-After", "20"), ("Content-Type", "application/json")]
+
+
+class FakeWatch:
+    made: list["FakeWatch"] = []
+
+    def __init__(self, seconds: float, action: Any, fire_on_start: bool) -> None:
+        self.seconds = seconds
+        self.action = action
+        self.fire_on_start = fire_on_start
+        self.events: list[str] = []
+        FakeWatch.made.append(self)
+
+    def start(self) -> None:
+        self.events.append("start")
+        if self.fire_on_start:
+            self.action()
+
+    def cancel(self) -> None:
+        self.events.append("cancel")
 
 
 class FakeConn:
@@ -82,17 +109,25 @@ class FakeConn:
         timeout: float,
         reply: FakeResponse,
         error: Exception | None = None,
-        sock: bool = True,
+        connect_error: Exception | None = None,
     ) -> None:
         self.host, self.port, self.timeout = host, port, timeout
         self.reply = reply
         self.error = error
-        self.sock: FakeSock | None = FakeSock() if sock else None
+        self.connect_error = connect_error
+        self.fire_in_request = False
+        self.sock = FakeSock()
         self.sent: tuple[Any, ...] = ()
         self.closed = False
         FakeConn.made.append(self)
 
+    def connect(self) -> None:
+        if self.connect_error is not None:
+            raise self.connect_error
+
     def request(self, method: str, target: str, body: Any, headers: Any) -> None:
+        if self.fire_in_request:
+            FakeWatch.made[-1].action()
         if self.error is not None:
             raise self.error
         self.sent = (method, target, body, headers)
@@ -108,17 +143,25 @@ def transport(
     chunks: list[bytes],
     step: float = 0.0,
     error: Exception | None = None,
-    sock: bool = True,
     cap: int = 100,
+    fire: bool = False,
+    connect_error: Exception | None = None,
+    fire_in_request: bool = False,
 ) -> tuple[HttpTransport, FakeResponse]:
     clock = Clock()
     reply = FakeResponse(chunks, clock, step)
 
     def connect(host: str, port: int, timeout: float) -> FakeConn:
-        return FakeConn(host, port, timeout, reply, error, sock)
+        conn = FakeConn(host, port, timeout, reply, error, connect_error)
+        conn.fire_in_request = fire_in_request
+        return conn
+
+    def timer(seconds: float, action: Any) -> FakeWatch:
+        return FakeWatch(seconds, action, fire)
 
     FakeConn.made = []
-    return HttpTransport(connect, clock, cap), reply
+    FakeWatch.made = []
+    return HttpTransport(connect, clock, cap, timer), reply
 
 
 def get(url: str = API, timeout: float = 10.0) -> Request:
@@ -141,15 +184,21 @@ def test_the_transport_reads_the_body_and_lowercases_headers() -> None:
     )
     assert conn.sent[:3] == ("GET", "/v1/workspaces?type=Lakehouse", None)
     assert conn.closed
-    assert conn.sock is not None and conn.sock.timeouts == [10.0, 10.0, 10.0]
+    assert conn.sock.timeouts == [10.0] * 5
     assert reply.sizes == [101, 96, 93]
+    watch = FakeWatch.made[0]
+    assert (watch.seconds, watch.events) == (10.0, ["start", "cancel"])
 
 
-def test_the_transport_sets_the_time_left_before_each_read() -> None:
+def test_the_reply_repr_hides_the_body() -> None:
+    assert "secret-body" not in repr(Reply(200, {}, b"secret-body"))
+
+
+def test_the_transport_sets_the_time_left_before_each_step() -> None:
     sender, _ = transport([b"a", b"b", b"c"], step=3.0)
     assert sender.send(get()).body == b"abc"
     sock = FakeConn.made[0].sock
-    assert sock is not None and sock.timeouts == [10.0, 7.0, 4.0, 1.0]
+    assert sock.timeouts == [10.0, 10.0, 10.0, 7.0, 4.0, 1.0]
 
 
 def test_a_drip_feed_reply_stops_at_the_deadline() -> None:
@@ -158,6 +207,52 @@ def test_a_drip_feed_reply_stops_at_the_deadline() -> None:
         ProofError, match=re.escape("GET api.fabric.microsoft.com timed out")
     ):
         sender.send(get())
+    assert FakeConn.made[0].closed
+    assert FakeWatch.made[0].events == ["start", "cancel"]
+
+
+def test_a_fired_watchdog_turns_a_short_body_into_a_timeout() -> None:
+    sender, _ = transport([], fire=True)
+    message = "GET api.fabric.microsoft.com timed out"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        sender.send(get())
+    conn = FakeConn.made[0]
+    assert conn.sock.shut == 1
+    assert conn.sent == ()
+
+
+def test_a_fired_watchdog_wins_over_a_socket_error() -> None:
+    sender, _ = transport([], error=ConnectionResetError("cut"), fire_in_request=True)
+    message = "GET api.fabric.microsoft.com timed out"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        sender.send(get())
+    assert FakeConn.made[0].sock.shut == 1
+
+
+def test_a_socket_timeout_is_reported_as_a_timeout() -> None:
+    sender, _ = transport([], error=TimeoutError("slow"))
+    message = "GET api.fabric.microsoft.com timed out"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        sender.send(get())
+
+
+@pytest.mark.parametrize("chunks", [[], [b"partial"]])
+def test_a_body_cut_by_the_watchdog_is_a_timeout_not_a_short_body(
+    chunks: list[bytes],
+) -> None:
+    sender, reply = transport(chunks)
+    reply.fire = True
+    message = "GET api.fabric.microsoft.com timed out"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        sender.send(get())
+
+
+def test_a_connect_error_is_one_clean_line_and_starts_no_watchdog() -> None:
+    sender, _ = transport([], connect_error=ConnectionRefusedError("no"))
+    message = "GET api.fabric.microsoft.com failed: ConnectionRefusedError"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        sender.send(get())
+    assert FakeWatch.made == []
     assert FakeConn.made[0].closed
 
 
@@ -174,15 +269,9 @@ def test_a_reply_of_exactly_the_cap_is_kept() -> None:
     assert len(sender.send(get()).body) == 100
 
 
-def test_the_transport_works_without_a_socket_handle() -> None:
-    sender, _ = transport([b"ok"], sock=False)
-    assert sender.send(get()).body == b"ok"
-
-
 @pytest.mark.parametrize(
     ("error", "name"),
     [
-        (TimeoutError("slow"), "TimeoutError"),
         (ConnectionResetError("reset"), "ConnectionResetError"),
         (http.client.RemoteDisconnected("gone"), "RemoteDisconnected"),
         (http.client.InvalidURL("bad"), "InvalidURL"),
@@ -391,30 +480,78 @@ def test_error_code_is_cleaned_and_cut() -> None:
 
 
 class Recorder:
-    def __init__(self, reply: Reply) -> None:
+    def __init__(self, reply: Reply, first: list[Reply] | None = None) -> None:
         self.reply = reply
+        self.first = first or []
         self.requests: list[Request] = []
+        self.sleeps: list[float] = []
 
     def send(self, request: Request) -> Reply:
         self.requests.append(request)
         if "oauth2" in request.url:
             return token_reply("tok")
-        return self.reply
+        return self.first.pop(0) if self.first else self.reply
 
 
-def context(reply: Reply) -> tuple[Context, Recorder]:
-    recorder = Recorder(reply)
+def context(reply: Reply, first: list[Reply] | None = None) -> tuple[Context, Recorder]:
+    recorder = Recorder(reply, first)
     clock = Clock()
+
+    def sleep(seconds: float) -> None:
+        recorder.sleeps.append(seconds)
+        clock.t += seconds
+
     tokens = Tokens(recorder, clock, TENANT, "c", SECRET)
     ctx = Context(
         recorder,
         tokens,
         clock,
-        lambda s: None,
+        sleep,
         lambda: datetime(2026, 1, 1, tzinfo=UTC),
         io.StringIO(),
     )
     return ctx, recorder
+
+
+def busy(status: int, wait: str | None = None) -> Reply:
+    return Reply(status, {} if wait is None else {"retry-after": wait}, b"{}")
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_a_get_is_retried_after_a_busy_reply(status: int) -> None:
+    ctx, recorder = context(Reply(200, {}, b"{}"), [busy(status, "7"), busy(status)])
+    assert call(ctx, "GET", API, "read").status == 200
+    assert recorder.sleeps == [7, 10]
+
+
+def test_a_get_stops_retrying_at_the_budget() -> None:
+    ctx, recorder = context(busy(429, "60"))
+    with pytest.raises(ProofError, match=re.escape("read failed: HTTP 429")):
+        call(ctx, "GET", API, "read")
+    assert recorder.sleeps == [60]
+
+
+def test_a_get_retry_respects_a_given_deadline() -> None:
+    ctx, recorder = context(busy(503, "20"))
+    with pytest.raises(ProofError, match=re.escape("read failed: HTTP 503")):
+        call(ctx, "GET", API, "read", until=ctx.clock() + 20)
+    assert recorder.sleeps == []
+
+
+@pytest.mark.parametrize("status", [400, 404, 501])
+def test_other_statuses_are_not_retried(status: int) -> None:
+    ctx, recorder = context(busy(status, "5"))
+    with pytest.raises(ProofError, match=re.escape(f"read failed: HTTP {status}")):
+        call(ctx, "GET", API, "read")
+    assert recorder.sleeps == []
+
+
+@pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
+def test_calls_that_change_things_are_not_retried(method: str) -> None:
+    ctx, recorder = context(busy(503, "5"))
+    with pytest.raises(ProofError, match=re.escape("write failed: HTTP 503")):
+        call(ctx, method, API, "write")
+    assert recorder.sleeps == []
 
 
 def test_call_sends_json_with_the_token_and_checks_the_status() -> None:
