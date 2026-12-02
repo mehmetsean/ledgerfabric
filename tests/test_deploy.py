@@ -133,6 +133,8 @@ def test_regex_flag(root: Path) -> None:
     for bad in ["true", "no", False, True, None, 0]:
         data["find_replace"][0]["is_regex"] = bad
         assert found(check_parameters(data, root)) == [("find_replace[0]", "regex")]
+    message = check_parameters(data, root)[0].message
+    assert message == 'is_regex must be absent or the text "false" (any letter case)'
 
 
 def test_replace_value_environments(root: Path) -> None:
@@ -497,23 +499,34 @@ def test_load_file_errors_are_clean(tmp_path: Path) -> None:
     assert load_file(exact, parse_yaml) == {"a": "x" * (deploy.MAX_FILE_BYTES - 3)}
 
 
+def hits(root: Path) -> int:
+    line = next(x for x in checked_plan(root, good(), "PPE") if x.startswith("replace"))
+    return int(line.split(": ")[1].split(" ")[0])
+
+
 def test_plan_lines_for_both_environments_match_hand_derived_text() -> None:
     zero_hits = (
         (WORKSPACE / PIPE / "pipeline-content.json")
         .read_text(encoding="utf-8")
         .count(ZERO)
     )
-    assert zero_hits == 4
+    assert zero_hits == 5
     for env in ["PPE", "PROD"]:
         assert checked_plan(WORKSPACE, good(), env) == [
             f"environment {env}",
+            "publish Eventhouse eh_ledger",
+            "publish KQLDatabase kdb_events",
             "publish Lakehouse ledger",
             "publish Notebook nb_bronze_load",
             "publish Notebook nb_gold_build",
+            "publish Notebook nb_maintenance",
+            "publish Notebook nb_quality",
             "publish Notebook nb_silver_merge",
+            "publish Notebook nb_stream_events",
             "publish DataPipeline pl_ledger_daily",
+            "publish KQLQueryset qs_events",
             "publish Warehouse wh_ledger",
-            f"replace in {PIPE}: 4 hit(s) of {ZERO} with $workspace.$id",
+            f"replace in {PIPE}: 5 hit(s) of {ZERO} with $workspace.$id",
             f"set in {PIPE}: {KEY} from DEV to {env}",
             "unpublish orphans: needs a live workspace, not run",
             "not run: nothing is sent to Fabric",
@@ -521,8 +534,9 @@ def test_plan_lines_for_both_environments_match_hand_derived_text() -> None:
 
 
 def test_plan_counts_hits_in_the_files(root: Path) -> None:
-    (root / PIPE / "extra.txt").write_text(ZERO, encoding="utf-8")
-    assert f"{PIPE}: 5 hit(s)" in "\n".join(checked_plan(root, good(), "PPE"))
+    before = hits(root)
+    (root / PIPE / "extra.txt").write_text(ZERO + ZERO, encoding="utf-8")
+    assert hits(root) == before + 2
 
 
 def test_plan_uses_the_value_of_the_chosen_environment(root: Path) -> None:
@@ -533,10 +547,11 @@ def test_plan_uses_the_value_of_the_chosen_environment(root: Path) -> None:
 
 
 def test_plan_ignores_non_item_folders_and_files(root: Path) -> None:
+    before = checked_plan(root, good(), "PPE")
     (root / "notes.txt").write_text("x", encoding="utf-8")
     (root / "folder.Report").mkdir()
     (root / "plain").mkdir()
-    assert len(checked_plan(root, good(), "PPE")) == 11
+    assert checked_plan(root, good(), "PPE") == before
 
 
 def test_plan_refuses_bad_input(root: Path) -> None:
@@ -648,6 +663,9 @@ def test_deploy_publishes_with_the_expected_arguments() -> None:
                 "repository_directory": str(WORKSPACE),
                 "item_type_in_scope": [
                     "DataPipeline",
+                    "Eventhouse",
+                    "KQLDatabase",
+                    "KQLQueryset",
                     "Lakehouse",
                     "Notebook",
                     "Warehouse",
@@ -891,15 +909,17 @@ def test_module_runs_as_a_script(
 
 
 def test_plan_skips_large_files_inside_an_item(root: Path) -> None:
+    before = hits(root)
     big = ZERO + "x" * deploy.MAX_FILE_BYTES
     (root / PIPE / "big.txt").write_text(big, encoding="utf-8")
-    assert f"{PIPE}: 4 hit(s)" in "\n".join(checked_plan(root, good(), "PPE"))
+    assert hits(root) == before
 
 
 def test_plan_skips_folders_and_binary_files_inside_an_item(root: Path) -> None:
+    before = hits(root)
     (root / PIPE / "sub").mkdir()
     (root / PIPE / "blob.bin").write_bytes(b"\xff" + ZERO.encode())
-    assert f"{PIPE}: 4 hit(s)" in "\n".join(checked_plan(root, good(), "PPE"))
+    assert hits(root) == before
 
 
 def test_hidden_item_folders_are_refused(root: Path) -> None:

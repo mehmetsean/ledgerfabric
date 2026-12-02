@@ -12,19 +12,27 @@ Nothing here has run on Microsoft Fabric. The code builds a plan, checks the par
 
 The file holds no tenant id, workspace id or secret. The checker rejects a search text or a replacement that holds an id-like value (32 hex digits, with or without the GUID hyphens) other than the all-zero placeholder, or one of the words secret, password or token. It does not read YAML comments.
 
+The queryset `qs_events` needs no entry in `parameter.yml`. Read in the fabric-cicd 1.4.0 code (`fabric_cicd/_items/_kqlqueryset.py`, function `replace_cluster_uri`) and not run: when a data source has an empty `clusterUri`, fabric-cicd finds the KQLDatabase in the folder whose `logicalId` equals `databaseItemId` and fills `clusterUri` from that deployed database at publish time.
+
 ## Check and dry run
 
 `make plan` runs `python -m ledgerfabric.deploy workspace`. It checks `parameter.yml`, the item folders and the schedule files (each pipeline needs `deploy/<name>.schedule.json` whose `item` is `<name>`), then prints the plan for `PPE` and `PROD`. Add a second argument (`python -m ledgerfabric.deploy workspace PROD`) for one environment. It exits 1 and prints each problem when a check fails, and also when it gets more than two arguments. A hidden folder, or a folder name with control characters, in the deploy folder stops the plan and the deploy. The output for `PPE` is:
 
 ```
 environment PPE
+publish Eventhouse eh_ledger
+publish KQLDatabase kdb_events
 publish Lakehouse ledger
 publish Notebook nb_bronze_load
 publish Notebook nb_gold_build
+publish Notebook nb_maintenance
+publish Notebook nb_quality
 publish Notebook nb_silver_merge
+publish Notebook nb_stream_events
 publish DataPipeline pl_ledger_daily
+publish KQLQueryset qs_events
 publish Warehouse wh_ledger
-replace in pl_ledger_daily.DataPipeline: 4 hit(s) of 00000000-0000-0000-0000-000000000000 with $workspace.$id
+replace in pl_ledger_daily.DataPipeline: 5 hit(s) of 00000000-0000-0000-0000-000000000000 with $workspace.$id
 set in pl_ledger_daily.DataPipeline: $.properties.parameters.environment.defaultValue from DEV to PPE
 unpublish orphans: needs a live workspace, not run
 not run: nothing is sent to Fabric
@@ -41,7 +49,7 @@ Limits of the checker:
 - It knows only the two sections `find_replace` and `key_value_replace`. Other fabric-cicd sections count as unknown.
 - `item_type` and `item_name` are required and must be one text each, and the item folder must exist.
 - The file must hold at least one section.
-- `is_regex` must be absent or the text `"false"`. A YAML boolean is rejected. `find_key` must be a plain dotted path such as `$.a.b`.
+- `is_regex` must be absent or the text `"false"` in any letter case, such as `"False"`. A YAML boolean is rejected. `find_key` must be a plain dotted path such as `$.a.b`.
 - Every replace value must exist for both `PPE` and `PROD`.
 - Files in an item folder that are larger than 1 MiB, are not UTF-8 or are links are skipped without a message by the text search, so hit counts and `find_replace` leave them out. For `key_value_replace`, the `.json` files of the item are read in sorted order until one holds the key; a file read this way that cannot be read or parsed (a byte order mark, deep nesting, a repeated key, too large, a link) is reported as `parse`.
 - fabric-cicd has its own validation, which this check does not copy. A test runs the offline function `validate_parameter_file` of fabric-cicd 1.4.0 on the shipped file for `PPE` and `PROD`. That is not a deploy.
@@ -54,7 +62,7 @@ Limits of the checker:
 
 `deploy(api, root, environment, workspace_id, credential, remove_orphans=False)` first checks the environment, `parameter.yml`, the item folders, the schedule files and the workspace id (a GUID other than the all-zero placeholder), and makes no call when a check fails. Then it builds `FabricWorkspace` with `repository_directory`, `item_type_in_scope`, `environment`, `workspace_id` and `token_credential`, calls `publish_all_items`, and calls `unpublish_all_orphan_items` only when `remove_orphans` is true, after the publish. The credential comes from the caller. The module reads no environment variable and stores nothing.
 
-Limits of the orphan removal, read in the fabric-cicd 1.4.0 code and not run: it visits only item types in `item_type_in_scope`, and the wrapper builds that list from the folders still present. When the last item of a type is removed from the folder, its deployed copy is therefore not removed. The same code also skips orphans of some types, `Lakehouse` and `Warehouse` among them, unless a feature flag is on, and the wrapper sets no flag.
+Limits of the orphan removal, read in the fabric-cicd 1.4.0 code and not run: it visits only item types in `item_type_in_scope`, and the wrapper builds that list from the folders still present. When the last item of a type is removed from the folder, its deployed copy is therefore not removed. The same code also skips orphans of some types, `Lakehouse`, `Warehouse`, `Eventhouse` and `KQLDatabase` among them, unless a feature flag is on, and the wrapper sets no flag.
 
 fabric-cicd is pinned at 1.4.0 in the extra `deploy` and in the dev extra, and `real_api()` imports it inside one function. The tests run the wrapper against a fake workspace that records its calls. One test binds the arguments the wrapper passes to the signatures of the installed fabric-cicd. The CLI has no deploy command and deploys nothing. The wrapper publishes when code calls `deploy` with `real_api()`, which has not been done.
 

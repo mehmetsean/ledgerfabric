@@ -254,7 +254,8 @@ def check_entry(name: str, number: int, entry: object, root: Path) -> list[Probl
         return [Problem(label, "text", f"{find_name} must be non-empty text")]
     regex = entry.get("is_regex", "false")
     if not isinstance(regex, str) or regex.lower() != "false":
-        return [Problem(label, "regex", 'is_regex must be absent or the text "false"')]
+        message = 'is_regex must be absent or the text "false" (any letter case)'
+        return [Problem(label, "regex", message)]
     problems = check_private(label, find_name, find)
     problems += check_values(label, entry["replace_value"])
     return problems + check_target(label, name, entry, root)
