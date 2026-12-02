@@ -76,7 +76,7 @@ The `cleanup:` line comes before the delete starts, so it is on the screen even 
 
 Only `--execute` writes files. The run makes one new folder `<--evidence>/<start time, UTC, YYYYMMDDTHHMMSSZ>-<the 16 random hex digits of the workspace name>/`, so two runs that start in the same second do not share a folder. It holds:
 
-- `steps.json`: each step with its status (`ok`, `failed`, `not coded` or `not reached`) and a short detail
+- `steps.json`: each step before `write evidence` (that step cannot record its own result in the files it writes; its status is in the printed lines) with its status (`ok`, `failed`, `not coded` or `not reached`) and a short detail
 - `job_status.json`: the job id, status, start and end time and the error code of the failure reason
 - `activity_runs.json`: per activity run, only `activityName`, `status` and the error code
 - `row_counts.json`: `not coded`
