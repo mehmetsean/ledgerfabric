@@ -12,13 +12,31 @@ import pytest
 
 from ledgerfabric.deploy import Api
 from ledgerfabric.proof import (
+    ENV_NAMES,
+    MAX_DEPTH,
     MAX_FILES,
+    MAX_TOTAL_BYTES,
     collect_files,
     main,
     real_hooks,
 )
-from ledgerfabric.proof_http import HttpTransport, ProofError, Reply, Request
-from ledgerfabric.proof_steps import MAX_FILE_BYTES
+from ledgerfabric.proof_http import (
+    CALL_TIMEOUT,
+    MAX_REPLY,
+    MIN_WAIT,
+    POLL_SECONDS,
+    HttpTransport,
+    ProofError,
+    Reply,
+    Request,
+)
+from ledgerfabric.proof_steps import (
+    DELETE_DEADLINE,
+    DELETE_WAIT,
+    JOB_DEADLINE,
+    MAX_FILE_BYTES,
+    MAX_ROWS_KEPT,
+)
 from proof_tools import (
     BATCH,
     CAPACITY,
@@ -185,10 +203,10 @@ def test_real_hooks_use_the_http_transport_and_the_process_environment() -> None
             "--execute needs --files, --evidence and --confirm",
         ),
         (
-            ["--environment", "DEV‮"],
+            ["--environment", "DEV\u202e"],
             "argument --environment: must be one of PPE, PROD, not DEV\\u202e",
         ),
-        (["--bogus‮"], "unrecognized arguments: --bogus\\u202e"),
+        (["--bogus\u202e"], "unrecognized arguments: --bogus\\u202e"),
     ],
 )
 def test_usage_errors_exit_2_with_a_clean_line(
@@ -432,3 +450,25 @@ def test_a_file_that_vanishes_during_the_listing_is_one_clean_line(
     monkeypatch.setattr(os, "scandir", lambda path: Listing())
     with pytest.raises(ProofError, match=re.escape("cannot read x.csv")):
         collect_files(files, BATCH)
+
+
+def test_the_proof_page_shows_the_plan_and_the_limits_of_the_code() -> None:
+    page = (ROOT / "docs" / "proof.md").read_text(encoding="utf-8")
+    assert "```\n" + "\n".join(PLAN) + "\n```" in page
+    for name in ENV_NAMES:
+        assert f"- `{name}`: " in page
+    mib = 1024 * 1024
+    phrases = [
+        f"at most {MAX_FILES} files, {MAX_TOTAL_BYTES // mib} MiB in total",
+        f"each file from 1 byte to {MAX_FILE_BYTES // mib} MiB",
+        f"folders at most {MAX_DEPTH} levels deep",
+        f"Each call has a {int(CALL_TIMEOUT)} second limit",
+        f"A reply body over {MAX_REPLY // mib} MiB is refused",
+        f"a missing or unreadable value means {POLL_SECONDS} seconds",
+        f"clamped to {MIN_WAIT} to {POLL_SECONDS * 2} seconds",
+        f"gives up after {int(JOB_DEADLINE // 60)} minutes",
+        f"every {DELETE_WAIT} seconds for up to {int(DELETE_DEADLINE)} seconds",
+        f"at most {MAX_ROWS_KEPT} rows",
+    ]
+    for phrase in phrases:
+        assert phrase in page, phrase
