@@ -2,7 +2,6 @@ import http.client
 import io
 import re
 import socket
-from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -32,21 +31,12 @@ from ledgerfabric.proof_http import (
     scope_allowed,
     split_url,
 )
+from proof_tools import no_sockets as no_sockets
 
 API = "https://api.fabric.microsoft.com/v1/workspaces"
 KUSTO = "https://trd-abc123.z5.kusto.fabric.microsoft.com"
 TENANT = "11111111-2222-3333-4444-555555555555"
 SECRET = "hunter2-not-a-real-secret"
-
-
-@pytest.fixture(autouse=True)
-def no_sockets(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    def refuse(*args: object, **kwargs: object) -> None:
-        raise AssertionError("a proof test tried to use the network")
-
-    for name in ("connect", "connect_ex", "sendto", "sendmsg"):
-        monkeypatch.setattr(socket.socket, name, refuse)
-    yield
 
 
 class Clock:
@@ -517,3 +507,21 @@ def test_kusto_uri_refuses_other_forms(value: object, message: str) -> None:
 def test_kusto_uri_accepts_the_documented_form() -> None:
     assert kusto_uri(KUSTO) == KUSTO
     assert kusto_uri(KUSTO + "/") == KUSTO
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("connect", (("127.0.0.1", 9),)),
+        ("connect_ex", (("127.0.0.1", 9),)),
+        ("sendto", (b"x", ("127.0.0.1", 9))),
+        ("sendmsg", ([b"x"], [], 0, ("127.0.0.1", 9))),
+    ],
+)
+def test_the_socket_guard_blocks_every_send_path(
+    name: str, args: tuple[object, ...]
+) -> None:
+    kind = socket.SOCK_DGRAM if name.startswith("send") else socket.SOCK_STREAM
+    with socket.socket(socket.AF_INET, kind) as sock:
+        with pytest.raises(AssertionError, match=re.escape("a proof test tried")):
+            getattr(sock, name)(*args)

@@ -1,12 +1,17 @@
 import io
 import json
+import shutil
 import socket
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
+from ledgerfabric.deploy import Api
+from ledgerfabric.proof import NOTICE, Hooks
 from ledgerfabric.proof_http import Context, Reply, Request, Tokens
 
 WS = "aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
@@ -27,6 +32,16 @@ REFUSED = (
     "refusing to delete workspace {}: the name is not ledgerfabric-proof- "
     "and 16 hex digits"
 )
+
+ROOT = Path(__file__).resolve().parent.parent
+BATCH = "batch_001_2025-01"
+ENV = {
+    "FABRIC_TENANT_ID": TENANT,
+    "FABRIC_CLIENT_ID": CLIENT,
+    "FABRIC_CLIENT_SECRET": SECRET,
+    "FABRIC_CAPACITY_ID": CAPACITY,
+}
+STAMP = "20261201T093000Z"
 
 Hook = Callable[[Request], Reply | None]
 
@@ -154,3 +169,92 @@ def make_context(fake: FakeFabric, clock: Clock | None = None) -> tuple[Context,
     tokens = Tokens(fake, clock, TENANT, CLIENT, SECRET)
     ctx = Context(fake, tokens, clock, clock.sleep, clock.now, io.StringIO())
     return ctx, clock
+
+
+class FakeApi:
+    def __init__(self, fail: BaseException | None = None) -> None:
+        self.calls: list[tuple[str, Any]] = []
+        self.fail = fail
+        self.token: Any = None
+
+    def workspace(self, **kwargs: Any) -> str:
+        self.calls.append(("workspace", kwargs))
+        self.token = kwargs["token_credential"].get_token(
+            "https://api.fabric.microsoft.com/.default"
+        )
+        if self.fail is not None:
+            raise self.fail
+        return "space"
+
+    def publish(self, space: Any) -> None:
+        self.calls.append(("publish", space))
+
+    def unpublish(self, space: Any) -> None:
+        self.calls.append(("unpublish", space))
+
+    def api(self) -> Api:
+        return Api(self.workspace, self.publish, self.unpublish)
+
+
+def hooks(
+    fake: Any = None,
+    environ: Mapping[str, str] | None = None,
+    api: FakeApi | None = None,
+) -> tuple[Hooks, io.StringIO, Clock]:
+    out = io.StringIO()
+    clock = Clock()
+    made = Hooks(
+        out=out,
+        environ=ENV if environ is None else environ,
+        transport=fake if fake is not None else FakeFabric(),
+        api=(api or FakeApi()).api,
+        clock=clock,
+        sleep=clock.sleep,
+        now=clock.now,
+        name_hex=lambda: "0123456789abcdef",
+    )
+    return made, out, clock
+
+
+@pytest.fixture
+def files(tmp_path: Path) -> Path:
+    folder = tmp_path / "files"
+    (folder / "schema").mkdir(parents=True)
+    shutil.copy(ROOT / "config" / "tables.json", folder / "schema" / "tables.json")
+    batch = folder / "batches" / BATCH
+    batch.mkdir(parents=True)
+    (batch / "journal_lines.csv").write_bytes(b"line_id,amount\nL1,10\n")
+    return folder
+
+
+@pytest.fixture
+def evidence(tmp_path: Path) -> Path:
+    folder = tmp_path / "evidence"
+    folder.mkdir()
+    return folder
+
+
+def real_args(files: Path, evidence: Path, *extra: str) -> list[str]:
+    return [
+        "--execute",
+        "--files",
+        str(files),
+        "--evidence",
+        str(evidence),
+        "--confirm",
+        CAPACITY,
+        "--workspace",
+        str(ROOT / "workspace"),
+        *extra,
+    ]
+
+
+def lines(out: io.StringIO) -> list[str]:
+    return out.getvalue().splitlines()
+
+
+def read_evidence(evidence: Path, name: str) -> Any:
+    text = (evidence / STAMP / name).read_text(encoding="utf-8")
+    data = json.loads(text)
+    assert data["notice"] == NOTICE
+    return data["data"]
