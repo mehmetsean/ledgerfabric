@@ -39,5 +39,10 @@ def snapshot(spark: SparkSession, tables: str) -> dict[str, list[tuple[object, .
 
 
 def row_digest(spec: TableSpec, cells: dict[str, str]) -> str:
-    text = "\x1f".join(cells.get(name, "\x00") for name in spec.columns)
+    text = ""
+    for name in spec.columns:
+        if name in cells:
+            text += f"{len(cells[name])}:{cells[name]}"
+        else:
+            text += "-"
     return hashlib.sha256(text.encode()).hexdigest()

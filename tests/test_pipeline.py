@@ -500,6 +500,51 @@ def test_notebook_parameters_must_be_an_object() -> None:
     assert validate(data) == ["activity a parameters must be an object"]
 
 
+@pytest.mark.parametrize(
+    "spec",
+    [
+        None,
+        [],
+        {"type": "string"},
+        {"value": None},
+        {"value": []},
+        {"value": {"type": "Expression"}},
+        {"value": {"value": None, "type": "Expression"}},
+    ],
+)
+def test_a_malformed_notebook_parameter_is_refused(spec: Any) -> None:
+    data = good()
+    acts(data)[0]["typeProperties"]["parameters"] = {"batch_id": spec}
+    assert validate(data) == [
+        "activity a parameter batch_id needs a text, number or true or false value"
+    ]
+    fake = Fake()
+    with refuse("needs a text, number or true or false value"):
+        run_local(data, {}, fake)
+    assert fake.calls == []
+
+
+@pytest.mark.parametrize(
+    ("spec", "passed"),
+    [("x", "x"), (5, 5), (True, True), ({"value": 2.5, "type": "float"}, 2.5)],
+)
+def test_a_plain_notebook_parameter_is_passed(spec: Any, passed: Any) -> None:
+    data = good()
+    acts(data)[0]["typeProperties"]["parameters"] = {"batch_id": spec}
+    assert validate(data) == []
+    fake = Fake()
+    run_local(data, {}, fake)
+    assert fake.calls[0] == ("id-a", {"batch_id": passed})
+
+
+def test_step_refuses_a_malformed_parameter() -> None:
+    item = task("a")
+    item["typeProperties"]["parameters"] = {"batch_id": {"type": "string"}}
+    record = step(item, {"batch_id": "b1"}, Fake(), None)
+    assert record.status == "Failed"
+    assert record.message == ("parameter needs a text, number or true or false value")
+
+
 def test_other_task_types_need_only_a_failure_path() -> None:
     data = good()
     acts(data)[0]["type"] = "Wait"

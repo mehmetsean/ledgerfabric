@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 from datetime import date
@@ -13,12 +14,14 @@ from pyspark.sql import DataFrame, SparkSession
 
 from flow_tools import SPECS, row_digest
 from ledgerfabric.lakehouse import (
+    ROW_HASH,
     BadValueError,
     Drift,
     MergeCounts,
     SchemaDriftError,
     SpecError,
     TableSpec,
+    add_hash,
     build_gold,
     cast_strings,
     check_schema,
@@ -49,10 +52,10 @@ def test_merge_counts_by_hand(spark: SparkSession, tmp_path: Path):
     first = merge(spark, tables, [("a", "1"), ("b", "2"), ("c", "3")], 1)
     assert first == MergeCounts(3, 3, 0, 0)
     second = merge(spark, tables, [("b", "2"), ("c", "30"), ("d", "4")], 2)
-    assert second == MergeCounts(3, 1, 1, 1)
+    assert second == MergeCounts(3, 1, 2, 0)
     assert silver(spark, tables) == {
         "a": (1, 1),
-        "b": (2, 1),
+        "b": (2, 2),
         "c": (30, 2),
         "d": (4, 2),
     }
@@ -61,9 +64,11 @@ def test_merge_counts_by_hand(spark: SparkSession, tmp_path: Path):
     newer = merge(spark, tables, [("a", "100")], 2)
     assert newer == MergeCounts(1, 0, 1, 0)
     assert silver(spark, tables)["a"] == (100, 2)
+    same = merge(spark, tables, [("b", "2")], 9)
+    assert same == MergeCounts(1, 0, 1, 0)
+    assert silver(spark, tables)["b"] == (2, 9)
     replay = merge(spark, tables, [("b", "2")], 9)
     assert replay == MergeCounts(1, 0, 0, 1)
-    assert silver(spark, tables)["b"] == (2, 1)
 
 
 def test_merge_one_row_per_key_inside_a_batch(spark: SparkSession, tmp_path: Path):
@@ -480,8 +485,70 @@ def test_versions_around_unchanged_and_empty_merges(
     start = version(spark, tables)
     assert merge(spark, tables, [], 2) == MergeCounts(0, 0, 0, 0)
     assert version(spark, tables) == start
-    assert merge(spark, tables, [("a", "1")], 2) == MergeCounts(1, 0, 0, 1)
-    assert silver(spark, tables) == {"a": (1, 1)}
+    assert merge(spark, tables, [("a", "1")], 1) == MergeCounts(1, 0, 0, 1)
+    assert merge(spark, tables, [("a", "1")], 2) == MergeCounts(1, 0, 1, 0)
+    assert silver(spark, tables) == {"a": (1, 2)}
+
+
+def test_an_equal_row_at_a_higher_sequence_advances_the_sequence(
+    spark: SparkSession, tmp_path: Path
+):
+    tables = str(tmp_path / "Tables")
+    merge(spark, tables, [("a", "1")], 1)
+    merge(spark, tables, [("a", "1")], 3)
+    assert merge(spark, tables, [("a", "2")], 2) == MergeCounts(1, 0, 0, 1)
+    assert silver(spark, tables) == {"a": (1, 3)}
+
+
+TEXT = TableSpec("id", {"id": "string", "x": "string", "y": "string"})
+
+
+def text_frame(spark: SparkSession, x: str | None, y: str | None) -> DataFrame:
+    cells = {"id": "k", "x": x, "y": y}
+    row = {name: value for name, value in cells.items() if value is not None}
+    return rows_to_frame(spark, [row], ["id", "x", "y"])
+
+
+def text_hash(spark: SparkSession, x: str | None, y: str | None) -> str:
+    frame = text_frame(spark, x, y)
+    return str(add_hash(frame, TEXT).collect()[0][ROW_HASH])
+
+
+def sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def test_the_row_hash_by_hand(spark: SparkSession):
+    assert text_hash(spark, "p\x1fq", "r") == sha("1:k3:p\x1fq1:r")
+    assert text_hash(spark, None, "") == sha("1:k-0:")
+    assert text_hash(spark, "ü", None) == sha("1:k1:ü-")
+    cells = {"id": "k", "x": "p\x1fq", "y": "r"}
+    assert row_digest(TEXT, cells) == sha("1:k3:p\x1fq1:r")
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (("p\x1fq", "r"), ("p", "q\x1fr")),
+        ((None, "r"), ("\x00", "r")),
+        ((None, "r"), ("", "r")),
+        (("-", "r"), (None, "r")),
+    ],
+)
+def test_a_separator_or_null_gives_another_hash(
+    spark: SparkSession,
+    tmp_path: Path,
+    first: tuple[str | None, str | None],
+    second: tuple[str | None, str | None],
+):
+    assert text_hash(spark, *first) != text_hash(spark, *second)
+    tables = str(tmp_path / "Tables")
+    for sequence, (x, y) in enumerate([first, second], start=1):
+        frame = text_frame(spark, x, y)
+        counts = merge_silver(spark, tables, "t", TEXT, frame, sequence)
+    assert counts == MergeCounts(1, 0, 1, 0)
+    stored = spark.read.format("delta").load(f"{tables}/silver_t").collect()
+    assert [(r["x"], r["y"]) for r in stored] == [second]
 
 
 def test_higher_sequence_wins_even_with_a_lower_hash(
