@@ -794,6 +794,16 @@ def test_a_schedule_that_is_not_a_mapping_names_the_file(
     )
 
 
+def test_other_files_in_the_deploy_folder_are_not_read(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = root.parent / "deploy"
+    (folder / "notes.txt").write_text("not json {", encoding="utf-8")
+    (folder / "b.schedule.json.bak").write_text("[]", encoding="utf-8")
+    assert main([str(root), "PPE"]) == 0
+    assert "deploy/" not in capsys.readouterr().out
+
+
 def test_a_schedule_with_a_repeated_key_is_refused(
     root: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
