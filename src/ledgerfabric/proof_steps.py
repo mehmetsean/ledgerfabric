@@ -1,10 +1,13 @@
+import errno
+import os
 import re
+import stat
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ledgerfabric.pipeline import PipelineError, clean, read_file
+from ledgerfabric.pipeline import clean
 from ledgerfabric.proof_http import (
     FABRIC,
     ONELAKE,
@@ -28,7 +31,7 @@ DELETE_DEADLINE = 300.0
 DELETE_WAIT = 10
 MAX_PAGES = 20
 MAX_FILE_BYTES = 16 * 1024 * 1024
-MAX_ROWS_KEPT = 50
+MAX_TOTAL_BYTES = 64 * 1024 * 1024
 DATABASE = "kdb_events"
 RUNNING = ("NotStarted", "InProgress")
 FINISHED = ("Completed", "Failed", "Cancelled", "Deduped")
@@ -81,20 +84,79 @@ def list_items(ctx: Context, space: str) -> dict[tuple[str, str], str]:
     raise ProofError(f"list items has more than {MAX_PAGES} pages")
 
 
+def find_workspaces(ctx: Context, name: str) -> list[str]:
+    check_proof_name(name)
+    found: list[str] = []
+    url = f"{FABRIC}/workspaces"
+    for _ in range(MAX_PAGES):
+        data = fetch(ctx, "GET", url, "list workspaces")
+        spaces = data.get("value") if isinstance(data, dict) else None
+        if not isinstance(spaces, list):
+            raise ProofError("list workspaces reply has no value list")
+        for space in spaces:
+            if isinstance(space, dict) and space.get("displayName") == name:
+                found.append(need_id(space.get("id"), "workspace id"))
+        more = data.get("continuationToken")
+        if not more:
+            return found
+        if not isinstance(more, str):
+            raise ProofError("continuationToken is not a text")
+        url = f"{FABRIC}/workspaces?continuationToken={quote(more, safe='')}"
+    raise ProofError(f"list workspaces has more than {MAX_PAGES} pages")
+
+
 def item_id(items: dict[tuple[str, str], str], kind: str, name: str) -> str:
     if (kind, name) not in items:
         raise ProofError(f"the workspace has no {kind} named {name}")
     return items[(kind, name)]
 
 
+def read_under(root: Path, rel: str) -> bytes:
+    parts = rel.split("/")
+    folder = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    opened: list[int] = []
+    try:
+        opened.append(os.open(root, folder))
+        for part in parts[:-1]:
+            opened.append(os.open(part, folder, dir_fd=opened[-1]))
+        plain = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(parts[-1], plain, dir_fd=opened[-1])
+        opened.append(fd)
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ProofError(f"refusing {clean(rel)}: a link or not a plain file")
+        chunks = []
+        left = MAX_FILE_BYTES + 1
+        while left > 0:
+            chunk = os.read(fd, left)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            left -= len(chunk)
+    except OSError as error:
+        if error.errno in (errno.ELOOP, errno.ENOTDIR):
+            raise ProofError(
+                f"refusing {clean(rel)}: a link or not a plain file"
+            ) from None
+        reason = clean(error.strerror or type(error).__name__)
+        raise ProofError(f"cannot read {clean(rel)}: {reason}") from None
+    finally:
+        for number in opened:
+            os.close(number)
+    data = b"".join(chunks)
+    if not 0 < len(data) <= MAX_FILE_BYTES:
+        raise ProofError(f"refusing {clean(rel)}: not 1 to {MAX_FILE_BYTES} bytes")
+    return data
+
+
 def upload_files(
-    ctx: Context, space: str, lakehouse: str, files: list[tuple[str, Path]]
+    ctx: Context, space: str, lakehouse: str, root: Path, files: list[str]
 ) -> int:
-    for rel, path in files:
-        try:
-            data = read_file(path, rel, MAX_FILE_BYTES)
-        except PipelineError as error:
-            raise ProofError(str(error)) from None
+    total = 0
+    for rel in files:
+        data = read_under(root, rel)
+        total += len(data)
+        if total > MAX_TOTAL_BYTES:
+            raise ProofError(f"--files grew over {MAX_TOTAL_BYTES} bytes")
         base = f"{ONELAKE}/{space}/{lakehouse}/Files/{quote(rel)}"
         what = f"upload {rel}"
         call(ctx, "PUT", f"{base}?resource=file", what, (201,), scope=STORAGE_SCOPE)
@@ -204,9 +266,7 @@ def run_queries(
         rows = first.get("Rows") if isinstance(first, dict) else None
         if not isinstance(rows, list):
             raise ProofError(f"query {title} reply has no Tables[0].Rows list")
-        results.append(
-            {"title": title, "rows": len(rows), "first_rows": rows[:MAX_ROWS_KEPT]}
-        )
+        results.append({"title": title, "rows": len(rows)})
     return results
 
 

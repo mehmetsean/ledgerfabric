@@ -41,7 +41,13 @@ ENV = {
     "FABRIC_CLIENT_SECRET": SECRET,
     "FABRIC_CAPACITY_ID": CAPACITY,
 }
-STAMP = "20261201T093000Z"
+STAMP = "20261201T093000Z-0123456789abcdef"
+CLEANUP = (
+    "cleanup: deleting the proof workspace; if no 'delete workspace: ok' line"
+    " follows, workspace ledgerfabric-proof-0123456789abcdef{} on capacity"
+    " cccccccc-dddd-eeee-ffff-000000000000 may still exist; delete it in the"
+    " Fabric portal"
+)
 
 SMALL_ITEMS: list[object] = [
     {"id": LH, "type": "Lakehouse", "displayName": "ledger"},
@@ -130,7 +136,7 @@ class FakeFabric:
             {"activityName": "nb_bronze_load", "status": "Succeeded"},
             {"activityName": "nb_silver_merge", "status": "Succeeded"},
         ]
-        self.rows: list[list[object]] = [[0]]
+        self.rows: list[list[object]] | None = None
         self.items: list[object] = [*SMALL_ITEMS, *OTHER_ITEMS]
         self.hook: Hook | None = None
         self.uploads: dict[str, bytes] = {}
@@ -167,7 +173,15 @@ class FakeFabric:
                 return reply(202)
             return reply(200)
         if parts.hostname and parts.hostname.endswith("kusto.fabric.microsoft.com"):
-            return reply(200, {"Tables": [{"TableName": "t", "Rows": self.rows}]})
+            csl = json.loads(request.body or b"{}")["csl"]
+            rows = self.rows
+            if rows is None:
+                rows = [] if " by " in csl else [[0]]
+            return reply(200, {"Tables": [{"TableName": "t", "Rows": rows}]})
+        if method == "GET" and path == "/v1/workspaces":
+            live = [] if self.deleted else self.names.items()
+            spaces = [{"id": key, "displayName": value} for key, value in live]
+            return reply(200, {"value": spaces})
         if method == "POST" and path == "/v1/workspaces":
             body = json.loads(request.body or b"{}")
             self.names[WS] = body["displayName"]

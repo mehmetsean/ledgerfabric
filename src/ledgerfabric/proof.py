@@ -39,11 +39,13 @@ from ledgerfabric.proof_steps import (
     DATABASE,
     JOB_DEADLINE,
     MAX_FILE_BYTES,
+    MAX_TOTAL_BYTES,
     PREFIX,
     activity_runs,
     check_proof_name,
     create_workspace,
     delete_workspace,
+    find_workspaces,
     item_id,
     list_items,
     poll_job,
@@ -60,9 +62,20 @@ ENV_NAMES = (
     "FABRIC_CAPACITY_ID",
 )
 ID_NAMES = ("FABRIC_TENANT_ID", "FABRIC_CLIENT_ID", "FABRIC_CAPACITY_ID")
-REDIRECT_NAMES = ("FABRIC_API_ROOT_URL", "DEFAULT_API_ROOT_URL")
+REFUSED_NAMES = (
+    "FABRIC_API_ROOT_URL",
+    "DEFAULT_API_ROOT_URL",
+    "HTTPS_PROXY",
+    "HTTP_PROXY",
+    "ALL_PROXY",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "FABRIC_CICD_HTTP_TRACE_ENABLED",
+    "FABRIC_CICD_HTTP_TRACE_FILE",
+    "FABRIC_CICD_FILE_LOGGING_ENABLED",
+)
+EXPECTED_ROWS = {"events_received": 1, "lines_by_period": 0, "lines_by_account": 0}
 MAX_FILES = 200
-MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_DEPTH = 4
 SEGMENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 LAKEHOUSE = "ledger"
@@ -188,9 +201,12 @@ def read_credentials(environ: Mapping[str, str]) -> dict[str, str]:
     bad = [name for name in ID_NAMES if not GUID.fullmatch(environ[name].strip())]
     if bad:
         raise ProofError(f"not a GUID: {', '.join(bad)}")
-    redirect = [name for name in REDIRECT_NAMES if name in environ]
-    if redirect:
-        raise ProofError(f"unset {', '.join(redirect)} before a proof run")
+    refused = sorted(
+        {name for name in environ if name.upper() in REFUSED_NAMES}, key=str.upper
+    )
+    if refused:
+        shown = ", ".join(clean(name, 40) for name in refused)
+        raise ProofError(f"unset {shown} before a proof run")
     return {name: environ[name].strip() for name in ENV_NAMES}
 
 
@@ -277,7 +293,8 @@ class Setup:
     root: Path
     environment: str
     items: set[tuple[str, str]]
-    files: list[tuple[str, Path]]
+    files_root: Path
+    files: list[str]
     queries: list[tuple[str, str]]
     evidence: Path
 
@@ -302,7 +319,7 @@ def run_steps(ctx: Context, run: Run, setup: Setup, api: Api) -> None:
         run.mark(current, "ok", f"{len(setup.items)} items found")
         current = "upload files"
         lakehouse = item_id(items, "Lakehouse", LAKEHOUSE)
-        count = upload_files(ctx, run.space, lakehouse, setup.files)
+        count = upload_files(ctx, run.space, lakehouse, setup.files_root, setup.files)
         run.mark(current, "ok", f"{count} files")
         current = "run pipeline"
         pipeline = item_id(items, "DataPipeline", PIPELINE)
@@ -319,8 +336,14 @@ def run_steps(ctx: Context, run: Run, setup: Setup, api: Api) -> None:
         current = "kql queries"
         eventhouse = item_id(items, "Eventhouse", EVENTHOUSE)
         run.kql = run_queries(ctx, run.space, eventhouse, setup.queries)
-        counts = ", ".join(str(r["rows"]) for r in run.kql)
-        run.mark(current, "ok", f"{len(run.kql)} queries ran, rows: {counts}")
+        got = [r["rows"] for r in run.kql]
+        want = [EXPECTED_ROWS[title] for title, _ in setup.queries]
+        shown = ", ".join(str(n) for n in got)
+        if got == want:
+            run.mark(current, "ok", f"{len(got)} queries ran, rows: {shown}")
+        else:
+            expected = ", ".join(str(n) for n in want)
+            run.mark(current, "failed", f"rows {shown}, expected {expected}")
     except ProofError as error:
         run.mark(current, "failed", str(error))
     except BaseException as error:
@@ -329,17 +352,40 @@ def run_steps(ctx: Context, run: Run, setup: Setup, api: Api) -> None:
             raise
 
 
+def remove(ctx: Context, run: Run) -> None:
+    if run.space is None:
+        found = find_workspaces(ctx, run.name)
+        if not found:
+            run.mark("delete workspace", "ok", "no workspace with the name exists")
+            return
+        if len(found) > 1:
+            raise ProofError(f"{len(found)} workspaces hold the name; none deleted")
+        run.space = found[0]
+        say(ctx.out, f"found workspace {run.name} id {run.space} by its name")
+    delete_workspace(ctx, run.space, run.name)
+    run.mark("delete workspace", "ok", "gone: GET answers 404")
+
+
 def finish(ctx: Context, run: Run, setup: Setup) -> None:
-    if run.space is not None:
-        try:
-            delete_workspace(ctx, run.space, run.name)
-            run.mark("delete workspace", "ok", "gone: GET answers 404")
-        except ProofError as error:
-            run.mark("delete workspace", "failed", str(error))
-        except Exception as error:
-            run.mark("delete workspace", "failed", type(error).__name__)
-    else:
-        run.mark("delete workspace", "failed", "create gave no workspace id")
+    where = f" id {run.space}" if run.space else ""
+    leftover = (
+        f"workspace {run.name}{where} on capacity {run.capacity} may still exist;"
+        " delete it in the Fabric portal"
+    )
+    say(
+        ctx.out,
+        f"cleanup: deleting the proof workspace; if no 'delete workspace: ok'"
+        f" line follows, {leftover}",
+    )
+    stopped: BaseException | None = None
+    try:
+        remove(ctx, run)
+    except ProofError as error:
+        run.mark("delete workspace", "failed", str(error))
+    except BaseException as error:
+        run.mark("delete workspace", "failed", f"stopped by {type(error).__name__}")
+        if not isinstance(error, Exception):
+            stopped = error
     if run.steps["delete workspace"].status != "ok":
         where = f" id {run.space}" if run.space else ""
         say(
@@ -347,7 +393,8 @@ def finish(ctx: Context, run: Run, setup: Setup) -> None:
             f"leftover: workspace {run.name}{where} on capacity {run.capacity} "
             "may still exist; delete it in the Fabric portal",
         )
-    folder = run.started.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = run.started.astimezone(UTC).strftime("%Y%m%dT%H%M%SZ")
+    folder = f"{stamp}-{run.name.removeprefix(PREFIX)}"
     try:
         path = write_evidence(setup.evidence, folder, evidence_files(run))
         run.mark("write evidence", "ok", folder)
@@ -356,10 +403,40 @@ def finish(ctx: Context, run: Run, setup: Setup) -> None:
         run.mark("write evidence", "failed", str(error))
     for step in run.steps.values():
         say(ctx.out, f"{step.name}: {step.status} {clean(step.detail, 200)}".rstrip())
+    verdict = "coded steps passed" if run.passed() else "failed"
+    say(ctx.out, f"result: {verdict}; not coded: row counts through the SQL endpoint")
+    if stopped is not None:
+        raise stopped
 
 
 def as_json(value: object) -> str:
     return json.dumps({"notice": NOTICE, "data": value}, indent=2) + "\n"
+
+
+def error_code_of(value: object) -> object:
+    return value.get("errorCode") if isinstance(value, dict) else None
+
+
+def job_record(job: dict[str, Any] | None) -> object:
+    if job is None:
+        return None
+    keys = ("id", "status", "startTimeUtc", "endTimeUtc")
+    kept = {key: job.get(key) for key in keys}
+    kept["errorCode"] = error_code_of(job.get("failureReason"))
+    return kept
+
+
+def runs_record(runs: list[dict[str, Any]] | None) -> object:
+    if runs is None:
+        return None
+    return [
+        {
+            "activityName": run["activityName"],
+            "status": run["status"],
+            "errorCode": error_code_of(run.get("error")),
+        }
+        for run in runs
+    ]
 
 
 def evidence_files(run: Run) -> dict[str, str]:
@@ -369,16 +446,27 @@ def evidence_files(run: Run) -> dict[str, str]:
     lines += [f"[ ] {item}" for item in SCREENSHOTS]
     return {
         "steps.json": as_json({"workspace": run.name, "steps": steps}),
-        "job_status.json": as_json(run.job),
-        "activity_runs.json": as_json(run.runs),
+        "job_status.json": as_json(job_record(run.job)),
+        "activity_runs.json": as_json(runs_record(run.runs)),
         "row_counts.json": as_json(rows),
         "kql_results.json": as_json(run.kql),
         "screenshots.txt": "\n".join(lines) + "\n",
     }
 
 
+def expected_rows(queries: list[tuple[str, str]]) -> str:
+    missing = [title for title, _ in queries if title not in EXPECTED_ROWS]
+    if missing:
+        raise DeployError(f"no expected row count for query {clean(missing[0], 40)}")
+    counts = [str(EXPECTED_ROWS[title]) for title, _ in queries]
+    return (
+        ", ".join(counts[:-1]) + " and " + counts[-1] if len(counts) > 1 else counts[0]
+    )
+
+
 def plan_lines(root: Path, environment: str) -> list[str]:
     queries = load_queries(root)
+    rows = expected_rows(queries)
     batch = batch_id(root)
     return [
         "dry run: nothing is sent and no credential is read",
@@ -389,8 +477,8 @@ def plan_lines(root: Path, environment: str) -> list[str]:
         f"4 run pipeline {PIPELINE} (jobType Pipeline) with its defaults, poll for"
         f" up to {int(JOB_DEADLINE // 60)} minutes, read the activity runs",
         f"5 row counts through the SQL endpoint: {NOT_CODED}",
-        f"6 run the {len(queries)} queries of {QUERYSET} on {DATABASE}"
-        " (no step loads events, so zero rows are expected)",
+        f"6 run the {len(queries)} queries of {QUERYSET} on {DATABASE} and expect"
+        f" {rows} rows (no step loads events)",
         "7 delete the workspace in a finally block and confirm it is gone",
         "8 write the evidence folder under --evidence",
         f"a real run needs --execute, --files, --evidence, --confirm and"
@@ -456,13 +544,20 @@ def prepare(args: argparse.Namespace, hooks: Hooks) -> tuple[dict[str, str], Set
         check_all(args.workspace, args.environment)
         items = expected_items(args.workspace)
         queries = load_queries(args.workspace)
+        expected_rows(queries)
         batch = batch_id(args.workspace)
     except DeployError as error:
         raise ProofError(f"workspace check failed: {error}") from None
     files = collect_files(args.files, batch)
     check_evidence(args.evidence)
     setup = Setup(
-        args.workspace, args.environment, items, files, queries, args.evidence
+        args.workspace,
+        args.environment,
+        items,
+        args.files,
+        [rel for rel, _ in files],
+        queries,
+        args.evidence,
     )
     return creds, setup
 

@@ -9,11 +9,12 @@ from ledgerfabric.proof import (
     main,
     say,
 )
-from ledgerfabric.proof_http import Reply, Request
+from ledgerfabric.proof_http import ProofError, Reply, Request
 from proof_tools import (
     API,
     BATCH,
     CAPACITY,
+    CLEANUP,
     EH,
     JOB,
     KUSTO,
@@ -96,17 +97,19 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
         f"created workspace {NAME} id {WS}",
         f"started pipeline job {JOB}",
     ]
-    assert out[3] == f"evidence written to {evidence / STAMP}"
-    assert out[4:] == [
+    assert out[3] == CLEANUP.format(f" id {WS}")
+    assert out[4] == f"evidence written to {evidence / STAMP}"
+    assert out[5:] == [
         f"create workspace: ok {WS}",
         "deploy: ok 12 items found",
         "upload files: ok 2 files",
         "run pipeline: ok Completed",
         "activity runs: ok 2 activity runs Succeeded",
         "row counts: not coded needs a TDS client for the SQL endpoint; not coded",
-        "kql queries: ok 3 queries ran, rows: 1, 1, 1",
+        "kql queries: ok 3 queries ran, rows: 1, 0, 0",
         "delete workspace: ok gone: GET answers 404",
         f"write evidence: ok {STAMP}",
+        "result: coded steps passed; not coded: row counts through the SQL endpoint",
     ]
     assert sorted(p.name for p in (evidence / STAMP).iterdir()) == [
         "activity_runs.json",
@@ -128,17 +131,25 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
         "ok",
         "ok",
     ]
-    assert read_evidence(evidence, "job_status.json")["status"] == "Completed"
-    assert len(read_evidence(evidence, "activity_runs.json")) == 2
+    assert read_evidence(evidence, "job_status.json") == {
+        "id": JOB,
+        "status": "Completed",
+        "startTimeUtc": None,
+        "endTimeUtc": None,
+        "errorCode": None,
+    }
+    assert read_evidence(evidence, "activity_runs.json") == [
+        {"activityName": "nb_bronze_load", "status": "Succeeded", "errorCode": None},
+        {"activityName": "nb_silver_merge", "status": "Succeeded", "errorCode": None},
+    ]
     assert read_evidence(evidence, "row_counts.json") == {
         "status": "not coded",
         "reason": "needs a TDS client for the SQL endpoint; not coded",
     }
-    kql = read_evidence(evidence, "kql_results.json")
-    assert [k["title"] for k in kql] == [
-        "events_received",
-        "lines_by_period",
-        "lines_by_account",
+    assert read_evidence(evidence, "kql_results.json") == [
+        {"title": "events_received", "rows": 1},
+        {"title": "lines_by_period", "rows": 0},
+        {"title": "lines_by_account", "rows": 0},
     ]
     shots = (evidence / STAMP / "screenshots.txt").read_text(encoding="utf-8")
     assert shots.splitlines() == [
@@ -169,7 +180,7 @@ def test_a_failed_pipeline_still_reads_runs_queries_and_deletes(
         "activity runs: failed 2 of 2 not Succeeded: nb_bronze_load, nb_silver_merge"
         in out
     )
-    assert "kql queries: ok 3 queries ran, rows: 1, 1, 1" in out
+    assert "kql queries: ok 3 queries ran, rows: 1, 0, 0" in out
     assert fake.deleted
     assert read_evidence(evidence, "job_status.json")["status"] == "Failed"
 
@@ -182,22 +193,113 @@ def test_no_activity_runs_fail_the_run(files: Path, evidence: Path) -> None:
     assert "activity runs: failed no activity runs" in out
 
 
-def test_a_failed_create_sends_no_delete_and_names_the_leftover(
+def test_a_refused_create_looks_up_the_name_and_finds_nothing(
     files: Path, evidence: Path
 ) -> None:
     fake = FakeFabric()
-    fake.hook = lambda r: reply(403) if r.url == f"{API}/workspaces" else None
+    fake.hook = lambda r: (
+        reply(403) if r.method == "POST" and r.url == f"{API}/workspaces" else None
+    )
     code, out, fake, api = full_run(files, evidence, fake)
     assert code == 1
-    assert fake.calls() == [f"POST {API}/workspaces"]
+    assert fake.calls() == [f"POST {API}/workspaces", f"GET {API}/workspaces"]
     assert api.calls == []
-    assert out[1] == (
+    assert not any(line.startswith("leftover:") for line in out)
+    assert "create workspace: failed create workspace failed: HTTP 403" in out
+    assert "delete workspace: ok no workspace with the name exists" in out
+    assert "deploy: not reached" in out
+    assert out[-1] == "result: failed; not coded: row counts through the SQL endpoint"
+
+
+def created_then(error: BaseException) -> FakeFabric:
+    fake = FakeFabric()
+
+    def hook(request: Request) -> Reply | None:
+        if request.method == "POST" and request.url == f"{API}/workspaces":
+            fake.route(request)
+            raise error
+        return None
+
+    fake.hook = hook
+    return fake
+
+
+def test_a_create_that_made_the_workspace_and_then_failed_is_cleaned_up(
+    files: Path, evidence: Path
+) -> None:
+    fake = created_then(ProofError("POST api.fabric.microsoft.com timed out"))
+    code, out, fake, _ = full_run(files, evidence, fake)
+    assert code == 1
+    assert fake.deleted
+    assert fake.calls() == [
+        f"POST {API}/workspaces",
+        f"GET {API}/workspaces",
+        f"GET {API}/workspaces/{WS}",
+        f"DELETE {API}/workspaces/{WS}",
+        f"GET {API}/workspaces/{WS}",
+    ]
+    assert f"found workspace {NAME} id {WS} by its name" in out
+    assert "delete workspace: ok gone: GET answers 404" in out
+
+
+def test_an_interrupt_right_after_the_create_still_deletes_it(
+    files: Path, evidence: Path
+) -> None:
+    fake = created_then(KeyboardInterrupt())
+    made, out, _ = hooks(fake)
+    with pytest.raises(KeyboardInterrupt):
+        main(real_args(files, evidence), made)
+    assert fake.deleted
+    assert "create workspace: failed stopped by KeyboardInterrupt" in lines(out)
+    assert read_evidence(evidence, "steps.json")["steps"][7]["status"] == "ok"
+
+
+def test_two_workspaces_with_the_name_are_left_alone(
+    files: Path, evidence: Path
+) -> None:
+    fake = created_then(ProofError("POST api.fabric.microsoft.com timed out"))
+    fake.names[LH] = NAME
+    code, out, fake, _ = full_run(files, evidence, fake)
+    assert code == 1
+    assert not fake.deleted
+    assert "DELETE" not in [r.method for r in fake.requests]
+    assert "delete workspace: failed 2 workspaces hold the name; none deleted" in out
+    assert (
         f"leftover: workspace {NAME} on capacity {CAPACITY} may still exist;"
         " delete it in the Fabric portal"
+    ) in out
+
+
+def test_an_interrupt_during_the_delete_wait_still_writes_everything(
+    files: Path, evidence: Path
+) -> None:
+    fake = FakeFabric()
+
+    def hook(request: Request) -> Reply | None:
+        if fake.deleted and request.method == "GET":
+            raise KeyboardInterrupt
+        return None
+
+    fake.hook = hook
+    made, out, _ = hooks(fake)
+    with pytest.raises(KeyboardInterrupt):
+        main(real_args(files, evidence), made)
+    shown = lines(out)
+    assert shown.index(CLEANUP.format(f" id {WS}")) < shown.index(
+        f"leftover: workspace {NAME} id {WS} on capacity {CAPACITY} may still"
+        " exist; delete it in the Fabric portal"
     )
-    assert "create workspace: failed create workspace failed: HTTP 403" in out
-    assert "delete workspace: failed create gave no workspace id" in out
-    assert "deploy: not reached" in out
+    assert "delete workspace: failed stopped by KeyboardInterrupt" in shown
+    assert shown[-1] == "result: failed; not coded: row counts through the SQL endpoint"
+    assert read_evidence(evidence, "steps.json")["steps"][7]["status"] == "failed"
+
+
+def test_a_wrong_kql_row_count_fails_the_run(files: Path, evidence: Path) -> None:
+    fake = FakeFabric()
+    fake.rows = [[0]]
+    code, out, _, _ = full_run(files, evidence, fake)
+    assert code == 1
+    assert "kql queries: failed rows 1, 1, 1, expected 1, 0, 0" in out
 
 
 def test_a_deploy_error_is_named_by_type_and_the_workspace_is_deleted(
@@ -263,7 +365,7 @@ def test_an_unexpected_error_in_the_delete_is_named_by_type(
     fake.hook = broken
     code, out, _, _ = full_run(files, evidence, fake)
     assert code == 1
-    assert "delete workspace: failed RuntimeError" in out
+    assert "delete workspace: failed stopped by RuntimeError" in out
 
 
 def test_evidence_that_cannot_be_written_fails_the_run(

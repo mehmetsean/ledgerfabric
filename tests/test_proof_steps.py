@@ -7,13 +7,16 @@ import pytest
 from ledgerfabric.proof_http import ProofError, Reply, Request
 from ledgerfabric.proof_steps import (
     JOB_DEADLINE,
+    MAX_FILE_BYTES,
     MAX_PAGES,
-    MAX_ROWS_KEPT,
+    MAX_TOTAL_BYTES,
     activity_runs,
     create_workspace,
+    find_workspaces,
     item_id,
     list_items,
     poll_job,
+    read_under,
     run_queries,
     runs_verdict,
     stamp,
@@ -147,11 +150,12 @@ def test_upload_creates_appends_and_flushes_each_file(tmp_path: Path) -> None:
     (tmp_path / "t.json").write_bytes(b"{}")
     fake = FakeFabric()
     ctx, _ = make_context(fake)
-    files = [
-        ("batches/b1/a.csv", tmp_path / "a.csv"),
-        ("schema/t.json", tmp_path / "t.json"),
-    ]
-    assert upload_files(ctx, WS, LH, files) == 2
+    (tmp_path / "batches" / "b1").mkdir(parents=True)
+    (tmp_path / "schema").mkdir()
+    (tmp_path / "a.csv").rename(tmp_path / "batches" / "b1" / "a.csv")
+    (tmp_path / "t.json").rename(tmp_path / "schema" / "t.json")
+    files = ["batches/b1/a.csv", "schema/t.json"]
+    assert upload_files(ctx, WS, LH, tmp_path, files) == 2
     base = f"https://onelake.dfs.fabric.microsoft.com/{WS}/{LH}/Files"
     assert fake.calls() == [
         f"PUT {base}/batches/b1/a.csv?resource=file",
@@ -175,9 +179,9 @@ def test_upload_refuses_a_file_swapped_for_a_link(tmp_path: Path) -> None:
     (tmp_path / "a.csv").symlink_to(tmp_path / "real.csv")
     fake = FakeFabric()
     ctx, _ = make_context(fake)
-    message = "a.csv is not a regular file"
+    message = "refusing a.csv: a link or not a plain file"
     with pytest.raises(ProofError, match=re.escape(message)):
-        upload_files(ctx, WS, LH, [("a.csv", tmp_path / "a.csv")])
+        upload_files(ctx, WS, LH, tmp_path, ["a.csv"])
     assert fake.requests == []
 
 
@@ -187,7 +191,7 @@ def test_upload_stops_on_a_failed_append(tmp_path: Path) -> None:
     fake.hook = lambda r: reply(403) if "append" in r.url else None
     ctx, _ = make_context(fake)
     with pytest.raises(ProofError, match=re.escape("upload a.csv failed: HTTP 403")):
-        upload_files(ctx, WS, LH, [("a.csv", tmp_path / "a.csv")])
+        upload_files(ctx, WS, LH, tmp_path, ["a.csv"])
     assert not any("flush" in r.url for r in fake.requests)
 
 
@@ -351,13 +355,10 @@ def test_stamp_converts_to_utc() -> None:
 
 def test_queries_run_on_the_eventhouse_query_uri() -> None:
     fake = FakeFabric()
-    fake.rows = [[i] for i in range(MAX_ROWS_KEPT + 5)]
+    fake.rows = [[i] for i in range(7)]
     ctx, _ = make_context(fake)
     got = run_queries(ctx, WS, EH, [("one", "T | count"), ("two\u202e", "T")])
-    assert [(r["title"], r["rows"], len(r["first_rows"])) for r in got] == [
-        ("one", MAX_ROWS_KEPT + 5, MAX_ROWS_KEPT),
-        ("two\\u202e", MAX_ROWS_KEPT + 5, MAX_ROWS_KEPT),
-    ]
+    assert got == [{"title": "one", "rows": 7}, {"title": "two\\u202e", "rows": 7}]
     sent = [r for r in fake.requests if "kusto" in r.url]
     assert [r.url for r in sent] == [f"{KUSTO}/v1/rest/query"] * 2
     assert json.loads(sent[0].body or b"") == {"db": "kdb_events", "csl": "T | count"}
@@ -406,3 +407,134 @@ def test_queries_refuse_odd_replies(
     ctx, _ = make_context(fake)
     with pytest.raises(ProofError, match=re.escape(message)):
         run_queries(ctx, WS, EH, [("one", "T")])
+
+
+LINK = "refusing {}: a link or not a plain file"
+
+
+def test_read_under_refuses_a_linked_folder_part(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "a.csv").write_bytes(b"a")
+    (tmp_path / "batches").symlink_to(tmp_path / "real")
+    with pytest.raises(ProofError, match=re.escape(LINK.format("batches/a.csv"))):
+        read_under(tmp_path, "batches/a.csv")
+
+
+def test_read_under_refuses_a_folder_in_place_of_a_file(tmp_path: Path) -> None:
+    (tmp_path / "a.csv").mkdir()
+    with pytest.raises(ProofError, match=re.escape(LINK.format("a.csv"))):
+        read_under(tmp_path, "a.csv")
+
+
+def test_read_under_refuses_a_linked_root(tmp_path: Path) -> None:
+    (tmp_path / "real").mkdir()
+    (tmp_path / "real" / "a.csv").write_bytes(b"a")
+    (tmp_path / "root").symlink_to(tmp_path / "real")
+    with pytest.raises(ProofError, match=re.escape(LINK.format("a.csv"))):
+        read_under(tmp_path / "root", "a.csv")
+
+
+@pytest.mark.parametrize("size", [0, MAX_FILE_BYTES + 1])
+def test_read_under_refuses_a_file_that_changed_size(tmp_path: Path, size: int) -> None:
+    with (tmp_path / "a.csv").open("wb") as handle:
+        handle.truncate(size)
+    message = f"refusing a.csv: not 1 to {MAX_FILE_BYTES} bytes"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        read_under(tmp_path, "a.csv")
+
+
+def test_read_under_reads_a_file_at_the_size_cap(tmp_path: Path) -> None:
+    with (tmp_path / "a.csv").open("wb") as handle:
+        handle.truncate(MAX_FILE_BYTES)
+    assert len(read_under(tmp_path, "a.csv")) == MAX_FILE_BYTES
+
+
+def test_read_under_names_a_missing_file(tmp_path: Path) -> None:
+    message = "cannot read gone.csv: No such file or directory"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        read_under(tmp_path, "gone.csv")
+
+
+def test_upload_rechecks_the_total_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ledgerfabric.proof_steps as steps
+
+    (tmp_path / "a.csv").write_bytes(b"abc")
+    (tmp_path / "b.csv").write_bytes(b"abc")
+    monkeypatch.setattr(steps, "MAX_TOTAL_BYTES", 5)
+    fake = FakeFabric()
+    ctx, _ = make_context(fake)
+    with pytest.raises(ProofError, match=re.escape("--files grew over 5 bytes")):
+        upload_files(ctx, WS, LH, tmp_path, ["a.csv", "b.csv"])
+    assert [c for c in fake.calls() if "b.csv" in c] == []
+    assert MAX_TOTAL_BYTES == 64 * 1024 * 1024
+
+
+def test_find_workspaces_pages_and_matches_the_exact_name() -> None:
+    fake = FakeFabric()
+    pages = [
+        reply(
+            200,
+            {
+                "value": [
+                    {"id": LH, "displayName": NAME.upper()},
+                    {"id": PL, "displayName": NAME + " "},
+                    {"id": WS, "displayName": NAME},
+                ],
+                "continuationToken": "n x",
+            },
+        ),
+        reply(200, {"value": [{"id": EH, "displayName": NAME}, 3]}),
+    ]
+    fake.hook = lambda r: pages.pop(0)
+    ctx, _ = make_context(fake)
+    assert find_workspaces(ctx, NAME) == [WS, EH]
+    assert fake.calls() == [
+        f"GET {API}/workspaces",
+        f"GET {API}/workspaces?continuationToken=n%20x",
+    ]
+
+
+def test_find_workspaces_refuses_a_bad_name_before_any_call() -> None:
+    fake = FakeFabric()
+    ctx, _ = make_context(fake)
+    with pytest.raises(ProofError, match=re.escape(REFUSED.format("prod"))):
+        find_workspaces(ctx, "prod")
+    assert fake.requests == []
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ({}, "list workspaces reply has no value list"),
+        ({"value": [], "continuationToken": 1}, "continuationToken is not a text"),
+        (
+            {"value": [], "continuationToken": "more"},
+            "list workspaces has more than 20 pages",
+        ),
+        ({"value": [{"id": "x", "displayName": NAME}]}, "workspace id is not a GUID"),
+    ],
+)
+def test_find_workspaces_refuses_odd_replies(body: object, message: str) -> None:
+    fake = FakeFabric()
+    fake.hook = lambda r: reply(200, body)
+    ctx, _ = make_context(fake)
+    with pytest.raises(ProofError, match=re.escape(message)):
+        find_workspaces(ctx, NAME)
+
+
+def test_poll_retries_a_busy_status_read() -> None:
+    fake = FakeFabric()
+    busy = [reply(503, headers={"retry-after": "12"})]
+
+    def hook(request: Request) -> Reply | None:
+        if request.url.endswith(f"/jobs/instances/{JOB}") and busy:
+            return busy.pop(0)
+        return None
+
+    fake.hook = hook
+    fake.statuses = ["Completed"]
+    ctx, clock = make_context(fake)
+    assert poll_job(ctx, WS, PL, JOB, 20)["status"] == "Completed"
+    assert clock.sleeps == [20, 12]

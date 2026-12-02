@@ -99,18 +99,18 @@ Question: for a batch sequence, how does incremental MERGE (silver, with gold re
 
 ## Real-platform proof script (python -m ledgerfabric.proof, built, not run)
 
-The script is built and has never run against Microsoft Fabric; docs/proof.md describes it, with a test for each behavior. The default is a dry run that prints the plan and sends nothing (`make proof-plan`). A real run needs `--execute`, `--files`, `--evidence` and `--confirm` with the capacity id. Credentials come only from the environment variables `FABRIC_TENANT_ID`, `FABRIC_CLIENT_ID`, `FABRIC_CLIENT_SECRET` and `FABRIC_CAPACITY_ID`; an Azure CLI login is not coded. Steps:
+The script is built and has never run against Microsoft Fabric; docs/proof.md describes it, with tests for the behavior it lists. The default is a dry run that prints the plan and sends nothing (`make proof-plan`). A real run needs `--execute`, `--files`, `--evidence` and `--confirm` with the capacity id. Credentials come only from the environment variables `FABRIC_TENANT_ID`, `FABRIC_CLIENT_ID`, `FABRIC_CLIENT_SECRET` and `FABRIC_CAPACITY_ID`; an Azure CLI login is not coded. Steps:
 
 1. Create a workspace named `ledgerfabric-proof-<random hex>` on the given capacity.
 2. Deploy `workspace/` with the fabric-cicd wrapper and `parameter.yml` for environment PPE or PROD.
 3. Upload the synthbiz CSV batch files and `schema/tables.json` to OneLake files.
 4. Start the pipeline job (Job Scheduler API, jobType Pipeline), poll, then read activity runs.
 5. Row counts through the SQL endpoint: not coded, the endpoint needs a TDS client.
-6. Run the KQL queries of the queryset. No step loads events, so zero rows are expected.
+6. Run the KQL queries of the queryset and expect 1, 0 and 0 rows: no step loads events, and the first query is a count that returns one row.
 7. In a `finally` block, delete the workspace and confirm it is gone.
-8. Write `<evidence>/<timestamp>/` (step status, job status JSON, activity runs, row counts marked not coded, KQL results, a checklist of screenshots to take by hand).
+8. Write `<evidence>/<timestamp>-<random hex>/` (step status, job status with its error code, activity names and statuses with error codes, row counts marked not coded, KQL row counts, a checklist of screenshots to take by hand).
 
-The script refuses to delete any workspace whose name is not the prefix and 16 hex digits, and any workspace id that holds another name. Request shapes are read from Microsoft Learn pages or marked not confirmed in docs/proof.md. Open risks: service principal access to the Fabric APIs needs a tenant setting; a capacity (trial or paid) is required; notebook jobs started by a service principal may need checking; the notebooks import the `ledgerfabric` package, which no attached environment provides on Fabric. Free capacity options are not checked yet. Nothing has run on Microsoft Fabric.
+The script refuses to delete any workspace whose name is not the prefix and 16 hex digits, and any workspace id that holds another name. Request shapes are read from Microsoft Learn pages or marked not confirmed in docs/proof.md. Open risks: service principal access to the Fabric APIs needs a tenant setting; a capacity (trial or paid) is required; notebook jobs started by a service principal may need checking; the notebooks import the `ledgerfabric` package, which the workspace folder does not attach (no Environment item in workspace/). Free capacity options are not checked yet. Nothing has run on Microsoft Fabric.
 
 ## Honest limits
 

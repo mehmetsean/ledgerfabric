@@ -13,9 +13,10 @@ import pytest
 from ledgerfabric.deploy import Api
 from ledgerfabric.proof import (
     ENV_NAMES,
+    EXPECTED_ROWS,
     MAX_DEPTH,
     MAX_FILES,
-    MAX_TOTAL_BYTES,
+    REFUSED_NAMES,
     collect_files,
     main,
     real_hooks,
@@ -25,6 +26,9 @@ from ledgerfabric.proof_http import (
     MAX_REPLY,
     MIN_WAIT,
     POLL_SECONDS,
+    RETRY_SECONDS,
+    RETRY_STATUSES,
+    RETRY_WAIT,
     HttpTransport,
     ProofError,
     Reply,
@@ -35,7 +39,8 @@ from ledgerfabric.proof_steps import (
     DELETE_WAIT,
     JOB_DEADLINE,
     MAX_FILE_BYTES,
-    MAX_ROWS_KEPT,
+    MAX_PAGES,
+    MAX_TOTAL_BYTES,
 )
 from proof_tools import (
     BATCH,
@@ -61,8 +66,8 @@ PLAN = [
     " up to 60 minutes, read the activity runs",
     "5 row counts through the SQL endpoint: needs a TDS client for the SQL"
     " endpoint; not coded",
-    "6 run the 3 queries of qs_events on kdb_events (no step loads events, so zero"
-    " rows are expected)",
+    "6 run the 3 queries of qs_events on kdb_events and expect 1, 0 and 0 rows (no"
+    " step loads events)",
     "7 delete the workspace in a finally block and confirm it is gone",
     "8 write the evidence folder under --evidence",
     "a real run needs --execute, --files, --evidence, --confirm and"
@@ -142,6 +147,10 @@ def blank_query(data: Any) -> None:
     data["queryset"]["tabs"][1]["content"] = " "
 
 
+def odd_title(data: Any) -> None:
+    data["queryset"]["tabs"][2]["title"] = "lines_by\u202e"
+
+
 def no_batch(data: Any) -> None:
     del data["properties"]["parameters"]["batch_id"]
 
@@ -160,6 +169,7 @@ PIPELINE = "pl_ledger_daily.DataPipeline/pipeline-content.json"
         (QUERYSET, no_tabs, "the queryset has no tabs"),
         (QUERYSET, odd_queryset, "the queryset has no tabs"),
         (QUERYSET, blank_query, "a queryset tab needs a title and a query text"),
+        (QUERYSET, odd_title, "no expected row count for query lines_by\\u202e"),
         (PIPELINE, no_batch, "the pipeline has no batch_id default"),
         (PIPELINE, odd_batch, "the batch_id default is not a plain folder name"),
     ],
@@ -237,6 +247,21 @@ def test_usage_errors_exit_2_with_a_clean_line(
             "unset FABRIC_API_ROOT_URL before a proof run",
         ),
         ({"DEFAULT_API_ROOT_URL": ""}, "unset DEFAULT_API_ROOT_URL before a proof run"),
+        ({"https_proxy": "http://p"}, "unset https_proxy before a proof run"),
+        (
+            {"ALL_PROXY": "x", "Http_Proxy": "y", "REQUESTS_CA_BUNDLE": "z"},
+            "unset ALL_PROXY, Http_Proxy, REQUESTS_CA_BUNDLE before a proof run",
+        ),
+        ({"CURL_CA_BUNDLE": "z"}, "unset CURL_CA_BUNDLE before a proof run"),
+        (
+            {"FABRIC_CICD_HTTP_TRACE_ENABLED": "1", "FABRIC_CICD_HTTP_TRACE_FILE": "t"},
+            "unset FABRIC_CICD_HTTP_TRACE_ENABLED, FABRIC_CICD_HTTP_TRACE_FILE before"
+            " a proof run",
+        ),
+        (
+            {"fabric_cicd_file_logging_enabled": "1"},
+            "unset fabric_cicd_file_logging_enabled before a proof run",
+        ),
     ],
 )
 def test_credential_problems_exit_2_before_any_request(
@@ -468,7 +493,18 @@ def test_the_proof_page_shows_the_plan_and_the_limits_of_the_code() -> None:
         f"clamped to {MIN_WAIT} to {POLL_SECONDS * 2} seconds",
         f"gives up after {int(JOB_DEADLINE // 60)} minutes",
         f"every {DELETE_WAIT} seconds for up to {int(DELETE_DEADLINE)} seconds",
-        f"at most {MAX_ROWS_KEPT} rows",
     ]
+    statuses = ", ".join(str(s) for s in RETRY_STATUSES[:-1])
+    phrases += [
+        f"answers {statuses} or {RETRY_STATUSES[-1]} is sent again",
+        f"({RETRY_WAIT} seconds when missing",
+        f"within {int(RETRY_SECONDS)} seconds of the first",
+        f"(paged, at most {MAX_PAGES} pages)",
+        "expected row counts are "
+        + ", ".join(str(n) for n in list(EXPECTED_ROWS.values())[:-1])
+        + f" and {list(EXPECTED_ROWS.values())[-1]}",
+    ]
+    for name in REFUSED_NAMES:
+        phrases.append(f"`{name}`")
     for phrase in phrases:
         assert phrase in page, phrase
