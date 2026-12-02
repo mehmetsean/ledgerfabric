@@ -13,6 +13,7 @@ from synthbiz.generate import Params, generate
 from synthbiz.io import write_dataset
 
 from ledgerfabric.batches import Batch, split_batches, write_batch_files
+from ledgerfabric.items import no_duplicates
 from ledgerfabric.local import make_procedure_runner, make_runner
 from ledgerfabric.monitor import (
     CleanParser,
@@ -153,7 +154,8 @@ def main(argv: list[str]) -> int:
                 raise ValueError("--out and --records must name two different files")
         with tempfile.TemporaryDirectory() as folder:
             runs, tables = run_all(args.months, args.seed, args.fail, Path(folder))
-        data = json.loads(PIPELINE.read_text(encoding="utf-8-sig"))
+        text = PIPELINE.read_text(encoding="utf-8-sig")
+        data = json.loads(text, object_pairs_hook=no_duplicates)
         title = "ledgerfabric: local pipeline run"
         if args.fail:
             title = "ledgerfabric: local pipeline run with a planted failure"

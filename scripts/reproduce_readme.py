@@ -73,7 +73,8 @@ EXEMPT: dict[str, dict[str, str]] = {
         "1. Install:": "list marker",
         "2. Run the checks:": "list marker",
         "3. Run the whole flow": "list marker",
-        "4. Run the planted failure": "list marker",
+        "4. Print the deploy plan": "list marker",
+        "5. Run the planted failure": "list marker",
         "(it passes when the run exits with 1)": "exit code, tests/test_demo.py",
         "exits with 0 when no step failed, 1 when a step failed and 2 when": (
             "exit codes, tests/test_monitor.py"
@@ -86,6 +87,9 @@ EXEMPT: dict[str, dict[str, str]] = {
             "_the_first_day"
         ),
         "exits 1 if a number differs": "exit code, tests/test_reproduce.py",
+        "offline validator of fabric-cicd 1.4.0": (
+            "version pin, tests/test_docs.py; validator test, tests/test_deploy.py"
+        ),
     },
     BENCH: {
         "exits 1 if they differ": "exit code, tests/test_benchmark.py",

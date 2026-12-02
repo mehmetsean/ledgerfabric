@@ -7,6 +7,8 @@ NAMES = [
     "sqlglot",
     "duckdb",
     "py4j",
+    "pyyaml",
+    "fabric-cicd",
     "pytest",
     "pytest-cov",
     "hypothesis",

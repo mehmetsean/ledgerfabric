@@ -46,6 +46,7 @@ def test_repo_workspace_is_clean():
         "nb_quality.Notebook",
         "nb_silver_merge.Notebook",
         "nb_stream_events.Notebook",
+        "parameter.yml",
         "pl_ledger_daily.DataPipeline",
         "qs_events.KQLQueryset",
         "wh_ledger.Warehouse",

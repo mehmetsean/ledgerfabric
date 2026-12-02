@@ -115,6 +115,8 @@ def pyproject_pins() -> dict[str, str]:
 def test_the_versions_in_the_notices_equal_pyproject() -> None:
     pins = pyproject_pins()
     assert sorted(pins) == sorted([*NAMES, "hatchling"])
+    extras = tomllib.loads(read("pyproject.toml"))["project"]["optional-dependencies"]
+    assert extras["deploy"] == [f"fabric-cicd=={pins['fabric-cicd']}"]
     notices = read("THIRD_PARTY_NOTICES.md")
     for name, pin in pins.items():
         found = re.findall(
@@ -223,7 +225,7 @@ def test_notebooks_call_no_notebookutils():
 
 
 def test_new_runtime_dependencies_need_no_other_package() -> None:
-    for name in ("sqlglot", "duckdb", "py4j"):
+    for name in ("sqlglot", "duckdb", "py4j", "pyyaml"):
         needed = [line for line in requires(name) or [] if "extra ==" not in line]
         assert needed == [], name
 

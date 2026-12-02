@@ -1,14 +1,15 @@
 # Third-party notices
 
-Runtime dependencies: pyspark (pinned 4.1.0), delta-spark (pinned 4.1.0), sqlglot (pinned 30.35.0), duckdb (pinned 2.0.1) and py4j (pinned 0.10.9.9). pyspark 4.1.0 needs py4j, and `ledgerfabric.stream` imports it to catch folder listing errors. Each keeps its own license. Licenses as listed in the installed package metadata (check: `.venv/bin/python scripts/list_licenses.py`):
+Runtime dependencies: pyspark (pinned 4.1.0), delta-spark (pinned 4.1.0), sqlglot (pinned 30.35.0), duckdb (pinned 2.0.1), py4j (pinned 0.10.9.9) and pyyaml (pinned 6.0.4). pyspark 4.1.0 needs py4j, and `ledgerfabric.stream` imports it to catch folder listing errors. `ledgerfabric.deploy` uses pyyaml to read `parameter.yml`. The optional extra `deploy` and the dev tools add fabric-cicd (pinned 1.4.0), which `ledgerfabric.deploy` imports only inside one function. Each keeps its own license. Licenses as listed in the installed package metadata (check: `.venv/bin/python scripts/list_licenses.py`):
 
 - pyspark 4.1.0: Apache-2.0
 - delta-spark 4.1.0: Apache-2.0
 - sqlglot 30.35.0: MIT
 - duckdb 2.0.1: MIT License (classifier)
 - py4j 0.10.9.9: BSD License
+- pyyaml 6.0.4: MIT
 
-The duckdb package metadata has no license field. Its line comes from the trove classifier `License :: OSI Approved :: MIT License`. sqlglot and duckdb list no required dependency of their own, only optional extras, which are not installed by this repo. py4j lists no dependency.
+The duckdb package metadata has no license field. Its line comes from the trove classifier `License :: OSI Approved :: MIT License`. sqlglot and duckdb list no required dependency of their own, only optional extras, which are not installed by this repo. py4j and pyyaml list no dependency.
 
 The py4j metadata says only BSD License. The `LICENSE.txt` file in its installed `py4j-0.10.9.9.dist-info` folder holds the three clause BSD text (BSD-3-Clause). Check: `cat .venv/lib/python3.13/site-packages/py4j-0.10.9.9.dist-info/LICENSE.txt`.
 
@@ -33,24 +34,44 @@ Pinned in pyproject.toml:
 - hypothesis 6.170.17: MPL-2.0
 - ruff 0.17.6: MIT
 - mypy 2.4.1: MIT
+- fabric-cicd 1.4.0: MIT
 
 synthbiz, pinned to commit e60de62 (own repo, all rights reserved), is a dev dependency that generates the input data. Check: `gh api repos/mehmetsean/synthbiz/commits/v0.2.0 --jq .sha` starts with e60de62.
 
 ## Packages the dev tools need
 
-Their versions are not pinned here.
+Their versions are not pinned here. The extra `deploy` installs fabric-cicd, and the packages it needs are in this list too. To check the license of one package, run `.venv/bin/python -c "import importlib.metadata as m; d = m.metadata('NAME'); print(d.get('License-Expression') or d.get('License'))"` with NAME replaced by the package name.
 
 - ast-serialize: MIT
+- azure-core: MIT
+- azure-identity: MIT
+- certifi: MPL-2.0
+- cffi: MIT-0
+- charset-normalizer: MIT
 - coverage: Apache-2.0
+- cryptography: Apache-2.0 OR BSD-3-Clause
+- dpath: MIT
+- filetype: MIT
+- idna: BSD-3-Clause
 - iniconfig: MIT
+- jsonpath-ng: Apache 2.0
 - librt: MIT
+- msal: MIT
+- msal-extensions: MIT License
 - mypy-extensions: MIT
 - packaging: Apache-2.0 OR BSD-2-Clause
 - pathspec: Mozilla Public License 2.0 (MPL 2.0) (classifier)
 - pluggy: MIT
+- ply: BSD
+- pycparser: BSD-3-Clause
 - pygments: BSD-2-Clause
+- pyjwt: MIT
+- requests: Apache-2.0
 - sortedcontainers: Apache 2.0
 - typing-extensions: PSF-2.0
+- urllib3: MIT
+
+The ply metadata says only BSD. The comment at the top of its installed `ply/lex.py` holds the three clause BSD text (BSD-3-Clause). Check: `head -32 .venv/lib/python3.13/site-packages/ply/lex.py`.
 
 ## Jars that the first Spark run downloads
 

@@ -520,3 +520,16 @@ def test_gold_open_items_edge_cases(spark: SparkSession, tmp_path: Path):
     assert [(r["invoice_id"], r["open_cents"]) for r in ar] == [("A2", 100)]
     trial = spark.read.format("delta").load(f"{tables}/gold_trial_balance").collect()
     assert [(r["debit_cents"], r["balance_cents"]) for r in trial] == [(5, 5)]
+
+
+@pytest.mark.parametrize(
+    "text",
+    ['{"t": 1, "t": 2}', "[" * 100000],
+)
+def test_load_spec_refuses_repeated_keys_and_deep_nesting(
+    tmp_path: Path, text: str
+) -> None:
+    path = tmp_path / "spec.json"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(SpecError, match=re.escape("spec is not valid JSON: ")):
+        load_spec(path)

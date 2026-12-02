@@ -1,0 +1,12 @@
+{
+  "item": "pl_ledger_daily",
+  "jobType": "Pipeline",
+  "enabled": false,
+  "configuration": {
+    "type": "Daily",
+    "times": ["06:00"],
+    "startDateTime": "2027-01-01T00:00:00",
+    "endDateTime": "2027-12-31T00:00:00",
+    "localTimeZoneId": "UTC"
+  }
+}

@@ -1,0 +1,14 @@
+find_replace:
+  - find_value: "00000000-0000-0000-0000-000000000000"
+    replace_value:
+      PPE: "$workspace.$id"
+      PROD: "$workspace.$id"
+    item_type: "DataPipeline"
+    item_name: "pl_ledger_daily"
+key_value_replace:
+  - find_key: "$.properties.parameters.environment.defaultValue"
+    replace_value:
+      PPE: "PPE"
+      PROD: "PROD"
+    item_type: "DataPipeline"
+    item_name: "pl_ledger_daily"

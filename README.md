@@ -8,6 +8,7 @@ Status: early build. Built today:
 - Lakehouse layer: a seeded monthly batch splitter with planted replayed and amended rows (`ledgerfabric.batches`), the silver MERGE with a schema check and the gold tables (`ledgerfabric.lakehouse`), run through the local shim (`ledgerfabric.shim`).
 - Warehouse layer: DDL for 7 tables in the schema `dw`, the load procedure `dw.usp_load_ledger`, a T-SQL lint and parse (`ledgerfabric.tsql`) and a DuckDB twin of the load SELECT statements (`ledgerfabric.twin`, `warehouse_twin/`). See [docs/warehouse.md](docs/warehouse.md).
 - Real time layer: a seeded event generator and a Spark stream with a watermark and an insert-only MERGE (`ledgerfabric.stream`), a KQL database script and queryset (not run) with a structure check (`ledgerfabric.kql`), and a DuckDB twin of the queryset numbers (`kql_twin/`). See [docs/realtime.md](docs/realtime.md).
+- Deploy as code: `workspace/parameter.yml` for the environments PPE and PROD, a schedule file in `deploy/`, a parameter checker, a dry run plan (`make plan`) and a wrapper around fabric-cicd that is tested against a fake workspace (`ledgerfabric.deploy`). See [docs/deploy.md](docs/deploy.md).
 - Pipeline: the validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`.
 - Operations: ten data quality checks run by `nb_quality` as a pipeline step (`ledgerfabric.quality`), and `OPTIMIZE` and `VACUUM` run by `nb_maintenance` (`ledgerfabric.maintenance`). See [docs/operations.md](docs/operations.md).
 - Security files: workspace role assignment and OneLake data access role files for the REST API, with a shape check (`ledgerfabric.security`, `security/`), and row level security SQL (not run).
@@ -15,7 +16,7 @@ Status: early build. Built today:
 - Checks: the item folder checker (`ledgerfabric.items`), the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, a benchmark script with a full reload baseline and a second script that times the pipeline interpreter against direct notebook calls.
 - Numbers: `scripts/reproduce_readme.py` checks the numbers in this file and in [docs/benchmark.md](docs/benchmark.md), apart from a short list of exempt phrases.
 
-Everything else is planned, including deploy as code and a proof script for a real Fabric workspace. The planned design is in [docs/spec.md](docs/spec.md).
+Everything else is planned, including a proof script for a real Fabric workspace. The planned design is in [docs/spec.md](docs/spec.md).
 
 Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 
@@ -57,7 +58,7 @@ In the recorded run, made while other work ran on the machine, at 12 months the 
 - The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the notebooks run through the shim.
 - On synthetic data (seed 42, 3 months) row counts and totals of the three batch notebooks, and the rows of the stream table, are compared with values read straight from the CSV files.
 - Each quality check passes on that data and fails on a table broken on purpose (`tests/test_quality.py`), and the maintenance notebook is run on small Delta tables (`tests/test_maintenance.py`).
-- The notebooks have not run on Fabric. The silver, gold, stream, quality and maintenance notebooks import the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
+- The notebooks have not run on Fabric. Every notebook in `workspace/` imports the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
 - The Warehouse files have not run on Fabric or on any T-SQL engine. The tests lint and parse every `.sql` file and run the SELECT statements of the load procedure in DuckDB on the gold tables: the fact results equal gold, and the dimension results equal values derived in Python.
 - No KQL has run on any engine. The tests check the structure of the KQL files and compare the DuckDB twin of the queryset numbers with sums read from the CSV file.
 - The merge against full reload equality check runs in the tests (3 months) and by hand with `.venv/bin/python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ or a compared table is empty.
@@ -78,6 +79,10 @@ In the recorded run, made while other work ran on the machine, at 12 months the 
 - T-SQL lint of the row level security SQL: ran locally
 - Shape check of the role assignment and data access role files: ran locally
 - Summary script over local run records: ran locally
+- Parameter file checker, schedule file checker and deploy plan: ran locally
+- fabric-cicd wrapper against a fake workspace: ran locally
+- Deploy with fabric-cicd to a workspace: not run
+- Pipeline schedule on Microsoft Fabric: not run
 - Pipeline on Microsoft Fabric: not run
 - Notebooks on Microsoft Fabric: not run
 - Warehouse DDL on a Fabric Warehouse: not run
@@ -96,7 +101,8 @@ The same list is on the demo pages, as a table. The pipeline definition is descr
 1. Install: `make setup`
 2. Run the checks: `make all`
 3. Run the whole flow and write the page `docs/demo/index.html`: `make demo`
-4. Run the planted failure and write `docs/demo/failure.html`: `make demo-fail` (it passes when the run exits with 1)
+4. Print the deploy plan for both environments: `make plan`
+5. Run the planted failure and write `docs/demo/failure.html`: `make demo-fail` (it passes when the run exits with 1)
 
 The demo pages load nothing from outside and leave out run times, so `make demo` does not change the committed pages. `tests/test_report.py` checks the committed pages for outside links and local paths. A browser check is not part of this repo.
 
@@ -123,6 +129,7 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](docs/adr/0013-local-stack-pin.md).
 - Silver `_batch_seq` can differ between load orders when a replayed row is identical (an equal hash is a no-op), so order checks compare the table columns without it. See [docs/shim.md](docs/shim.md) for the path mapping limits.
 - The pipeline `parameters` block and the `TridentNotebook` and `Fail` activity shapes are written from the Microsoft Learn definition pages and the Data Factory style; they are not confirmed by an export or by a Fabric run, see [docs/pipeline.md](docs/pipeline.md) and [docs/adr/0007-pipeline-json-validator.md](docs/adr/0007-pipeline-json-validator.md).
+- The schedule file format is not confirmed by Fabric. A test runs the offline validator of fabric-cicd 1.4.0 on `parameter.yml` for PPE and PROD; no deploy confirms the file. The deploy wrapper never ran against a real workspace, see [docs/deploy.md](docs/deploy.md).
 - The pipeline step `wh_load_ledger` runs only the DuckDB twin locally. The procedure, its `MERGE`, `DELETE` and `INSERT` statements and the table DDL are linted and parsed, never run. The shape of the stored procedure activity in the pipeline JSON is written from the Data Factory style and is not confirmed by an export.
 - T-SQL integer division and `LEN` differ in DuckDB: `7 / 2` is 3 in T-SQL and 3.5 in DuckDB, and `LEN` ignores trailing spaces only in T-SQL. The shipped twin SELECTs use no slash. The T-SQL values are documented behavior, not run here. See [docs/warehouse.md](docs/warehouse.md).
 - The T-SQL lint is a text scan with 10 rules and does not read text inside strings.
