@@ -298,7 +298,7 @@ def test_evidence_is_refused_when_the_folder_became_a_link(
 def test_say_survives_a_narrow_encoding_and_a_closed_stream() -> None:
     raw = io.BytesIO()
     narrow = io.TextIOWrapper(raw, encoding="ascii")
-    say(narrow, "café")
+    say(narrow, "caf\u00e9")
     narrow.flush()
     assert raw.getvalue() == b"caf\\xe9\n"
     closed = io.StringIO()

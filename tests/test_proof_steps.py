@@ -352,7 +352,7 @@ def test_queries_run_on_the_eventhouse_query_uri() -> None:
     fake = FakeFabric()
     fake.rows = [[i] for i in range(MAX_ROWS_KEPT + 5)]
     ctx, _ = make_context(fake)
-    got = run_queries(ctx, WS, EH, [("one", "T | count"), ("two‮", "T")])
+    got = run_queries(ctx, WS, EH, [("one", "T | count"), ("two\u202e", "T")])
     assert [(r["title"], r["rows"], len(r["first_rows"])) for r in got] == [
         ("one", MAX_ROWS_KEPT + 5, MAX_ROWS_KEPT),
         ("two\\u202e", MAX_ROWS_KEPT + 5, MAX_ROWS_KEPT),

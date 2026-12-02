@@ -372,7 +372,7 @@ def test_reply_json_refuses_repeated_keys() -> None:
 
 
 def test_error_code_is_cleaned_and_cut() -> None:
-    long = "Bad‮" + "x" * 200
+    long = "Bad\u202e" + "x" * 200
     body = ('{"errorCode": "' + long + '"}').encode()
     assert error_code(Reply(400, {}, body)) == " Bad\\u202e" + "x" * 76 + "..."
     assert error_code(Reply(400, {}, b"<html>")) == ""
