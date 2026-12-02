@@ -56,6 +56,8 @@ def clean(value: object, limit: int = MAX_SHOWN) -> str:
 def fits(value: Any, kind: str) -> bool:
     if kind in ("int", "float") and isinstance(value, bool):
         return False
+    if isinstance(value, float) and not math.isfinite(value):
+        return False
     return isinstance(value, TYPES[kind])
 
 

@@ -304,6 +304,8 @@ def test_parameter_unknown_type(kind: Any) -> None:
         ("int", 1.5),
         ("float", "1"),
         ("float", False),
+        ("float", float("nan")),
+        ("float", float("inf")),
         ("bool", 1),
         ("array", {}),
         ("object", []),
@@ -1138,7 +1140,14 @@ def test_run_refuses_a_parameter_of_the_wrong_type() -> None:
     data["properties"]["parameters"]["n"] = {"type": "int", "defaultValue": 1}
     with refuse("pipeline parameter n is not of type int"):
         run_local(data, {"n": True}, Fake())
-    assert run_local(data, {"n": 3}, Fake()).params == {"batch_id": "b1", "n": 3}
+    data["properties"]["parameters"]["x"] = {"type": "float", "defaultValue": 1.5}
+    with refuse("pipeline parameter x is not of type float"):
+        run_local(data, {"x": float("nan")}, Fake())
+    assert run_local(data, {"n": 3}, Fake()).params == {
+        "batch_id": "b1",
+        "n": 3,
+        "x": 1.5,
+    }
 
 
 def test_run_needs_parameters_without_a_default() -> None:
