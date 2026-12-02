@@ -40,7 +40,7 @@ synthbiz, pinned to commit e60de62 (own repo, all rights reserved), is a dev dep
 
 ## Packages the dev tools need
 
-Their versions are not pinned here. The extra `deploy` installs fabric-cicd, and the packages it needs are in this list too.
+Their versions are not pinned here. The extra `deploy` installs fabric-cicd, and the packages it needs are in this list too. To check the license of one package, run `.venv/bin/python -c "import importlib.metadata as m; d = m.metadata('NAME'); print(d.get('License-Expression') or d.get('License'))"` with NAME replaced by the package name.
 
 - ast-serialize: MIT
 - azure-core: MIT

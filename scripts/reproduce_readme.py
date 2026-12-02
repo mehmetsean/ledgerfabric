@@ -87,7 +87,9 @@ EXEMPT: dict[str, dict[str, str]] = {
             "_the_first_day"
         ),
         "exits 1 if a number differs": "exit code, tests/test_reproduce.py",
-        "offline validator of fabric-cicd 1.4.0": ("version pin, tests/test_docs.py"),
+        "offline validator of fabric-cicd 1.4.0": (
+            "version pin, tests/test_docs.py; validator test, tests/test_deploy.py"
+        ),
     },
     BENCH: {
         "exits 1 if they differ": "exit code, tests/test_benchmark.py",

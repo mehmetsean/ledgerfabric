@@ -2,6 +2,8 @@
 
 Nothing here has run on Microsoft Fabric. The code builds a plan, checks the parameter file and calls the fabric-cicd functions, and the tests call a fake workspace in place of a real one. No deploy was sent.
 
+Where this page says a behavior was read in the fabric-cicd 1.4.0 code, the named file is in the installed package. To print the folder of that package, run `.venv/bin/python -c "import fabric_cicd, pathlib; print(pathlib.Path(fabric_cicd.__file__).parent)"`.
+
 ## Files
 
 - `workspace/parameter.yml`: the fabric-cicd parameter file, read from the root of the workspace folder `workspace/`. Two entries for the environments `PPE` and `PROD`:
@@ -47,7 +49,7 @@ Rule names as the checker reports them: `shape`, `section`, `section_type`, `ent
 Limits of the checker:
 
 - It knows only the two sections `find_replace` and `key_value_replace`. Other fabric-cicd sections count as unknown.
-- `item_type` and `item_name` are required and must be one text each, and a folder named `<item_name>.<item_type>` must be in the list of the workspace folder, with the same letter case. The checker compares the listed names and does not look up a path, because a lookup on a file system that ignores letter case, such as the macOS default, would find `PL_LEDGER_DAILY` too. fabric-cicd 1.4.0 compares `item_name` with `==` (read in its `_parameter/_utils.py`, not run). `parameter.yml` and the `deploy` folder are found the same way.
+- `item_type` and `item_name` are required and must be one text each, and a folder named `<item_name>.<item_type>` must be in the list of the workspace folder, with the same letter case. The checker compares the listed names and does not look up a path, because a lookup on a file system that ignores letter case, such as the macOS default, would find `PL_LEDGER_DAILY` too. fabric-cicd 1.4.0 compares `item_name` with `==` (read in its `_parameter/_utils.py`, function `_find_match`, not run). `parameter.yml` and the `deploy` folder are found the same way.
 - The file must hold at least one section.
 - `is_regex` must be absent or the text `"false"` in any letter case, such as `"False"`. A YAML boolean is rejected. `find_key` must be a plain dotted path such as `$.a.b`.
 - Every replace value must exist for both `PPE` and `PROD`.
