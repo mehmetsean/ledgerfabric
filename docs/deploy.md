@@ -47,11 +47,11 @@ Rule names as the checker reports them: `shape`, `section`, `section_type`, `ent
 Limits of the checker:
 
 - It knows only the two sections `find_replace` and `key_value_replace`. Other fabric-cicd sections count as unknown.
-- `item_type` and `item_name` are required and must be one text each, and the item folder must exist.
+- `item_type` and `item_name` are required and must be one text each, and a folder named `<item_name>.<item_type>` must be in the list of the workspace folder, with the same letter case. The checker compares the listed names and does not look up a path, because a lookup on a file system that ignores letter case, such as the macOS default, would find `PL_LEDGER_DAILY` too. fabric-cicd 1.4.0 compares `item_name` with `==` (read in its `_parameter/_utils.py`, not run). `parameter.yml` and the `deploy` folder are found the same way.
 - The file must hold at least one section.
 - `is_regex` must be absent or the text `"false"` in any letter case, such as `"False"`. A YAML boolean is rejected. `find_key` must be a plain dotted path such as `$.a.b`.
 - Every replace value must exist for both `PPE` and `PROD`.
-- Files in an item folder that are larger than 1 MiB, are not UTF-8 or are links are skipped without a message by the text search, so hit counts and `find_replace` leave them out. For `key_value_replace`, the `.json` files of the item are read in sorted order until one holds the key; a file read this way that cannot be read or parsed (a byte order mark, deep nesting, a repeated key, too large, a link) is reported as `parse`.
+- Files in an item folder whose name ends in `.platform`, and files that are larger than 1 MiB, are not UTF-8 or are links, are skipped without a message by the text search, so hit counts and `find_replace` leave them out. fabric-cicd 1.4.0 replaces no text in a file whose path ends in `.platform` (read in its `fabric_workspace.py`, not run). For `key_value_replace`, only the `.json` files of the item are read, in sorted order until one holds the key. fabric-cicd 1.4.0 also applies it to other files that hold a JSON or YAML mapping or list, except `.platform` files; this checker does not read those. A `.json` file read this way that cannot be read or parsed (a byte order mark, deep nesting, a repeated key, too large, a link) is reported as `parse`.
 - fabric-cicd has its own validation, which this check does not copy. A test runs the offline function `validate_parameter_file` of fabric-cicd 1.4.0 on the shipped file for `PPE` and `PROD`. That is not a deploy.
 
 ## Text replacement model
@@ -68,7 +68,7 @@ fabric-cicd is pinned at 1.4.0 in the extra `deploy` and in the dev extra, and `
 
 ## Schedule file
 
-The format of `deploy/pl_ledger_daily.schedule.json` is not confirmed. The fields (`jobType`, `enabled`, a daily `configuration` with `times`, `startDateTime`, `endDateTime` and `localTimeZoneId`) are written without a sample from Fabric: no export and no API response was compared. The checker tests only our own rules: a file for each pipeline, a known pipeline, `jobType` `Pipeline`, a boolean `enabled`, the type `Daily`, valid `HH:MM` times and a start before the end, both with a time zone offset or both without. Each problem names the file. The rule names are `missing`, `file_name`, `shape`, `unknown_key`, `item`, `job_type`, `enabled`, `type`, `zone`, `window` and `times`. Creating the schedule through the API is not coded.
+The format of `deploy/pl_ledger_daily.schedule.json` is not confirmed. The fields (`jobType`, `enabled`, a daily `configuration` with `times`, `startDateTime`, `endDateTime` and `localTimeZoneId`) are written without a sample from Fabric: no export and no API response was compared. The checker tests only our own rules: a file for each pipeline, with the file name and `item` in the same letter case as the pipeline folder, a known pipeline, `jobType` `Pipeline`, a boolean `enabled`, the type `Daily`, valid `HH:MM` times and a start before the end, both with a time zone offset or both without. Each problem names the file. The rule names are `missing`, `file_name`, `shape`, `unknown_key`, `item`, `job_type`, `enabled`, `type`, `zone`, `window` and `times`. Creating the schedule through the API is not coded.
 
 ## Deployment pipelines (portal and API, not coded)
 

@@ -1,5 +1,6 @@
 import copy
 import inspect
+import io
 import json
 import re
 import runpy
@@ -222,6 +223,38 @@ def test_search_text_must_be_in_the_item(root: Path) -> None:
     data["find_replace"][0]["item_name"] = "nb_gold_build"
     data["find_replace"][0]["item_type"] = "Notebook"
     assert found(check_parameters(data, root)) == [("find_replace[0]", "not_found")]
+
+
+def test_search_skips_the_platform_file(root: Path) -> None:
+    platform = root / PIPE / ".platform"
+    assert "pl_ledger_daily" in platform.read_text(encoding="utf-8")
+    data = good()
+    data["find_replace"][0]["find_value"] = "pl_ledger_daily"
+    assert found(check_parameters(data, root)) == [("find_replace[0]", "not_found")]
+    data = good()
+    data["key_value_replace"][0]["find_key"] = "$.metadata.displayName"
+    assert found(check_parameters(data, root)) == [
+        ("key_value_replace[0]", "not_found")
+    ]
+
+
+def test_hits_in_the_platform_file_are_not_counted(root: Path) -> None:
+    assert hits(root) == 5
+    platform = root / PIPE / ".platform"
+    platform.write_text(platform.read_text(encoding="utf-8") + ZERO, encoding="utf-8")
+    (root / PIPE / "copy.platform").write_text(ZERO, encoding="utf-8")
+    assert hits(root) == 5
+
+
+def test_item_name_letter_case_must_match(root: Path) -> None:
+    data = good()
+    data["find_replace"][0]["item_name"] = "PL_LEDGER_DAILY"
+    assert found(check_parameters(data, root)) == [("find_replace[0]", "item_name")]
+    data = good()
+    data["key_value_replace"][0]["item_type"] = "datapipeline"
+    assert found(check_parameters(data, root)) == [
+        ("key_value_replace[0]", "item_type")
+    ]
 
 
 def test_find_key_form_and_presence(root: Path) -> None:
@@ -775,6 +808,44 @@ def test_a_schedule_with_a_repeated_key_is_refused(
     )
 
 
+def test_schedule_file_and_item_letter_case_must_match(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = root.parent / "deploy"
+    path = folder / "pl_ledger_daily.schedule.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["item"] = "PL_LEDGER_DAILY"
+    path.rename(folder / "PL_LEDGER_DAILY.schedule.json")
+    upper = folder / "PL_LEDGER_DAILY.schedule.json"
+    upper.write_text(json.dumps(data), encoding="utf-8")
+    assert main([str(root)]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "deploy/PL_LEDGER_DAILY.schedule.json schedule item:"
+        " no pipeline with this name",
+        "deploy/pl_ledger_daily.schedule.json missing: this pipeline needs the file",
+    ]
+
+
+def test_deploy_folder_and_parameter_file_letter_case_must_match(
+    root: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (root.parent / "deploy").rename(root.parent / "Deploy")
+    assert main([str(root)]) == 1
+    assert capsys.readouterr().out == (
+        "deploy/pl_ledger_daily.schedule.json missing: this pipeline needs the file\n"
+    )
+    (root / "parameter.yml").rename(root / "Parameter.yml")
+    assert main([str(root)]) == 1
+    assert capsys.readouterr().out == (
+        "deploy plan failed: cannot read parameter.yml as small UTF-8 text\n"
+    )
+    log = Log()
+    expected = "cannot read parameter.yml as small UTF-8 text"
+    with pytest.raises(DeployError, match=re.escape(expected)):
+        run_deploy(log.api(), root, "PPE", GUID_TEXT, None)
+    assert log.calls == []
+
+
 @pytest.mark.parametrize(
     "name",
     [".hidden.Notebook", ".cache", "x\npublish Notebook y.Notebook", "a\u2028b"],
@@ -945,8 +1016,15 @@ def test_plan_reports_an_unlistable_folder(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(deploy, "list_dir", lambda folder: None)
-    with pytest.raises(DeployError, match=re.escape("cannot list the deploy folder")):
+    expected = f"cannot list the folder that holds {PIPE}"
+    with pytest.raises(DeployError, match=re.escape(expected)):
         checked_plan(root, good(), "PPE")
+    with pytest.raises(DeployError, match=re.escape("cannot list the deploy folder")):
+        plan_lines(root, good(), "PPE")
+    out = io.StringIO()
+    assert main([str(root)], out) == 1
+    expected = "deploy plan failed: cannot list the folder that holds parameter.yml\n"
+    assert out.getvalue() == expected
 
 
 @settings(max_examples=15, deadline=None)

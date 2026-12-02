@@ -109,6 +109,23 @@ def load_file(path: Path, parse: Any) -> Any:
         raise DeployError(f"{clean(path.name)}: {error}") from None
 
 
+def exact_child(folder: Path, name: str) -> Path | None:
+    children = list_dir(folder)
+    if children is None:
+        raise DeployError(f"cannot list the folder that holds {clean(name)}")
+    for path in children:
+        if path.name == name:
+            return path
+    return None
+
+
+def load_named(folder: Path, name: str, parse: Any) -> Any:
+    path = exact_child(folder, name) if kind_of(folder) == "dir" else None
+    if path is None:
+        raise DeployError(f"cannot read {clean(name)} as small UTF-8 text")
+    return load_file(path, parse)
+
+
 def parse_json(text: str) -> Any:
     try:
         return json.loads(text, object_pairs_hook=no_duplicates)
@@ -121,8 +138,8 @@ def item_folder(root: Path, name: object, kind: object) -> Path | None:
         return None
     if kind not in ITEM_TYPES or "/" in name or "\\" in name or name.startswith("."):
         return None
-    folder = root / f"{name}.{kind}"
-    if kind_of(folder) != "dir":
+    folder = exact_child(root, f"{name}.{kind}")
+    if folder is None or kind_of(folder) != "dir":
         return None
     return folder
 
@@ -143,9 +160,14 @@ def item_folders(root: Path) -> list[Path]:
     return found
 
 
+def content_files(folder: Path) -> list[Path]:
+    paths = sorted(folder.rglob("*"))
+    return [path for path in paths if not path.name.endswith(".platform")]
+
+
 def item_texts(folder: Path) -> list[tuple[str, str]]:
     out = []
-    for path in sorted(folder.rglob("*")):
+    for path in content_files(folder):
         text = read_text(path)
         if text is not None:
             out.append((path.relative_to(folder).as_posix(), text))
@@ -168,8 +190,8 @@ def json_value(data: Any, key_path: str) -> Any:
 
 
 def pipeline_value(folder: Path, key_path: str) -> Any:
-    for path in sorted(folder.rglob("*.json")):
-        if kind_of(path) == "dir":
+    for path in content_files(folder):
+        if not path.name.endswith(".json") or kind_of(path) == "dir":
             continue
         data = load_file(path, parse_json)
         try:
@@ -344,15 +366,21 @@ def check_schedule(data: object, root: Path) -> list[Problem]:
 
 
 def schedule_problems(root: Path) -> list[Problem]:
-    folder = root.resolve().parent / "deploy"
+    folder = exact_child(root.resolve().parent, "deploy")
+    files = []
+    if folder is not None and kind_of(folder) == "dir":
+        files = list_dir(folder) or []
+    names = [path.name for path in files if kind_of(path) == "file"]
     problems = []
     for item in item_folders(root):
         name = f"{item.stem}.schedule.json"
-        if item.suffix == ".DataPipeline" and kind_of(folder / name) != "file":
+        if item.suffix == ".DataPipeline" and name not in names:
             problems.append(
                 Problem(f"deploy/{name}", "missing", "this pipeline needs the file")
             )
-    for path in sorted(folder.glob("*.schedule.json")):
+    for path in files:
+        if not path.name.endswith(".schedule.json"):
+            continue
         data = load_file(path, parse_json)
         found = check_schedule(data, root)
         stem = path.name.removesuffix(".schedule.json")
@@ -437,7 +465,7 @@ def deploy(
     credential: object,
     remove_orphans: bool = False,
 ) -> None:
-    data = load_file(root / PARAMETER_FILE, parse_yaml)
+    data = load_named(root, PARAMETER_FILE, parse_yaml)
     checked_plan(root, data, environment)
     problems = check_workspace(root)
     if problems:
@@ -477,7 +505,7 @@ def main(argv: list[str] | None = None, out: Any = None) -> int:
     root = Path(args[0]) if args else Path("workspace")
     names = [args[1]] if len(args) > 1 else list(ENVIRONMENTS)
     try:
-        data = load_file(root / PARAMETER_FILE, parse_yaml)
+        data = load_named(root, PARAMETER_FILE, parse_yaml)
         problems = check_parameters(data, root) + check_workspace(root)
         problems += schedule_problems(root)
         if problems:
