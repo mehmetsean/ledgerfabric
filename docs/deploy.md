@@ -4,7 +4,7 @@ Nothing here has run on Microsoft Fabric. The code builds a plan, checks the par
 
 ## Files
 
-- `workspace/parameter.yml`: the fabric-cicd parameter file, read from the root of the deploy folder. Two entries for the environments `PPE` and `PROD`:
+- `workspace/parameter.yml`: the fabric-cicd parameter file, read from the root of the workspace folder `workspace/`. Two entries for the environments `PPE` and `PROD`:
   - `find_replace`: the all-zero workspace id in the pipeline JSON is replaced by `$workspace.$id`, which the fabric-cicd documentation (https://microsoft.github.io/fabric-cicd/latest/how_to/parameterization/) describes as resolving to the target workspace at deploy time (not verified here).
   - `key_value_replace`: the pipeline parameter default `$.properties.parameters.environment.defaultValue` is set to `PPE` or `PROD`.
 - `deploy/pl_ledger_daily.schedule.json`: the schedule of the pipeline, kept apart from the item folder. It is disabled.
@@ -16,7 +16,7 @@ The queryset `qs_events` needs no entry in `parameter.yml`. Read in the fabric-c
 
 ## Check and dry run
 
-`make plan` runs `python -m ledgerfabric.deploy workspace`. It checks `parameter.yml`, the item folders and the schedule files (each pipeline needs `deploy/<name>.schedule.json` whose `item` is `<name>`), then prints the plan for `PPE` and `PROD`. Add a second argument (`python -m ledgerfabric.deploy workspace PROD`) for one environment. It exits 1 and prints each problem when a check fails, and also when it gets more than two arguments. A hidden folder, or a folder name with control characters, in the deploy folder stops the plan and the deploy. The output for `PPE` is:
+`make plan` runs `python -m ledgerfabric.deploy workspace`. It checks `parameter.yml`, the item folders and the schedule files (each pipeline needs `deploy/<name>.schedule.json` whose `item` is `<name>`), then prints the plan for `PPE` and `PROD`. Add a second argument (`python -m ledgerfabric.deploy workspace PROD`) for one environment. It exits 1 and prints each problem when a check fails, and also when it gets more than two arguments. A hidden folder, or a folder name with control characters, in the workspace folder `workspace/` stops the plan and the deploy. The output for `PPE` is:
 
 ```
 environment PPE

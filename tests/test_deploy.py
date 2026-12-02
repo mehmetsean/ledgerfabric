@@ -1029,7 +1029,7 @@ def test_plan_reports_an_unlistable_folder(
     expected = f"cannot list the folder that holds {PIPE}"
     with pytest.raises(DeployError, match=re.escape(expected)):
         checked_plan(root, good(), "PPE")
-    with pytest.raises(DeployError, match=re.escape("cannot list the deploy folder")):
+    with pytest.raises(DeployError, match=re.escape("cannot list the workspace folder")):
         plan_lines(root, good(), "PPE")
     out = io.StringIO()
     assert main([str(root)], out) == 1

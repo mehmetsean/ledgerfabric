@@ -147,7 +147,7 @@ def item_folder(root: Path, name: object, kind: object) -> Path | None:
 def item_folders(root: Path) -> list[Path]:
     children = list_dir(root)
     if children is None:
-        raise DeployError("cannot list the deploy folder")
+        raise DeployError("cannot list the workspace folder")
     found = []
     for path in children:
         if kind_of(path) != "dir":

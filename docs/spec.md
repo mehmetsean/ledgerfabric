@@ -25,7 +25,7 @@ Repo layout follows the Fabric Git format (item folder is `{displayName}.{Type}`
 - `workspace/pl_ledger_daily.DataPipeline/` (.platform, `pipeline-content.json`): activities, dependsOn, parameters, failure path.
 - `workspace/wh_ledger.Warehouse/` (.platform plus schema and object `.sql` files, a database project).
 - `workspace/eh_ledger.Eventhouse/` (EventhouseProperties.json), `kdb_events.KQLDatabase/` (DatabaseProperties.json, DatabaseSchema.kql), `qs_events.KQLQueryset/` (RealTimeQueryset.json).
-- `workspace/parameter.yml` at the root of the deploy folder (fabric-cicd: `find_replace`, `key_value_replace`, environments PPE and PROD), built, and `deploy/pl_ledger_daily.schedule.json`, built, format unconfirmed.
+- `workspace/parameter.yml` at the root of the workspace folder (fabric-cicd: `find_replace`, `key_value_replace`, environments PPE and PROD), built, and `deploy/pl_ledger_daily.schedule.json`, built, format unconfirmed.
 
 Layers and flow:
 
