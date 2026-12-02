@@ -18,6 +18,7 @@ from ledgerfabric.deploy import (
     DeployError,
     check_all,
     deploy,
+    item_folders,
     load_named,
     parse_json,
     pipeline_value,
@@ -112,6 +113,10 @@ def load_queries(root: Path) -> list[tuple[str, str]]:
             raise DeployError("a queryset tab needs a title and a query text")
         queries.append((title, text))
     return queries
+
+
+def expected_items(root: Path) -> set[tuple[str, str]]:
+    return {(f.suffix.removeprefix("."), f.stem) for f in item_folders(root)}
 
 
 def batch_id(root: Path) -> str:
@@ -271,6 +276,7 @@ def say(out: TextIO, line: str) -> None:
 class Setup:
     root: Path
     environment: str
+    items: set[tuple[str, str]]
     files: list[tuple[str, Path]]
     queries: list[tuple[str, str]]
     evidence: Path
@@ -286,7 +292,14 @@ def run_steps(ctx: Context, run: Run, setup: Setup, api: Api) -> None:
         credential = FabricCredential(ctx.tokens)
         deploy(api, setup.root, setup.environment, run.space, credential)
         items = list_items(ctx, run.space)
-        run.mark(current, "ok", f"{len(items)} items listed")
+        missing = sorted(setup.items - set(items))
+        if missing:
+            names = ", ".join(f"{kind} {name}" for kind, name in missing[:3])
+            more = f" and {len(missing) - 3} more" if len(missing) > 3 else ""
+            raise ProofError(
+                f"{len(missing)} item(s) missing after deploy: {names}{more}"
+            )
+        run.mark(current, "ok", f"{len(setup.items)} items found")
         current = "upload files"
         lakehouse = item_id(items, "Lakehouse", LAKEHOUSE)
         count = upload_files(ctx, run.space, lakehouse, setup.files)
@@ -441,13 +454,16 @@ def prepare(args: argparse.Namespace, hooks: Hooks) -> tuple[dict[str, str], Set
         raise ProofError("--confirm must repeat the capacity id in FABRIC_CAPACITY_ID")
     try:
         check_all(args.workspace, args.environment)
+        items = expected_items(args.workspace)
         queries = load_queries(args.workspace)
         batch = batch_id(args.workspace)
     except DeployError as error:
         raise ProofError(f"workspace check failed: {error}") from None
     files = collect_files(args.files, batch)
     check_evidence(args.evidence)
-    setup = Setup(args.workspace, args.environment, files, queries, args.evidence)
+    setup = Setup(
+        args.workspace, args.environment, items, files, queries, args.evidence
+    )
     return creds, setup
 
 

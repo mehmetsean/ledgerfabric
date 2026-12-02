@@ -99,7 +99,7 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
     assert out[3] == f"evidence written to {evidence / STAMP}"
     assert out[4:] == [
         f"create workspace: ok {WS}",
-        "deploy: ok 4 items listed",
+        "deploy: ok 12 items found",
         "upload files: ok 2 files",
         "run pipeline: ok Completed",
         "activity runs: ok 2 activity runs Succeeded",
@@ -304,3 +304,29 @@ def test_say_survives_a_narrow_encoding_and_a_closed_stream() -> None:
     closed = io.StringIO()
     closed.close()
     say(closed, "line")
+
+
+def test_a_deploy_that_leaves_out_items_fails_the_run(
+    files: Path, evidence: Path
+) -> None:
+    fake = FakeFabric()
+    fake.items = fake.items[:4]
+    code, out, fake, _ = full_run(files, evidence, fake)
+    assert code == 1
+    assert (
+        "deploy: failed 8 item(s) missing after deploy: KQLDatabase kdb_events,"
+        " KQLQueryset qs_events, Notebook nb_bronze_load and 5 more"
+    ) in out
+    assert "upload files: not reached" in out
+    assert fake.deleted
+
+
+def test_three_missing_items_are_all_named(files: Path, evidence: Path) -> None:
+    fake = FakeFabric()
+    fake.items = fake.items[:5] + fake.items[8:]
+    code, out, _, _ = full_run(files, evidence, fake)
+    assert code == 1
+    assert (
+        "deploy: failed 3 item(s) missing after deploy: KQLDatabase kdb_events,"
+        " Notebook nb_bronze_load, Notebook nb_gold_build"
+    ) in out

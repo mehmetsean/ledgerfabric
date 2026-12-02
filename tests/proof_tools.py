@@ -43,6 +43,29 @@ ENV = {
 }
 STAMP = "20261201T093000Z"
 
+SMALL_ITEMS: list[object] = [
+    {"id": LH, "type": "Lakehouse", "displayName": "ledger"},
+    {"id": PL, "type": "DataPipeline", "displayName": "pl_ledger_daily"},
+    {"id": EH, "type": "Eventhouse", "displayName": "eh_ledger"},
+    {"type": "Notebook", "displayName": "nb_quality", "id": WS},
+    {"type": "SQLEndpoint", "id": WS},
+]
+OTHER_ITEMS: list[object] = [
+    {"id": f"22222222-0000-0000-0000-{n:012d}", "type": kind, "displayName": name}
+    for n, (kind, name) in enumerate(
+        [
+            ("KQLDatabase", "kdb_events"),
+            ("Notebook", "nb_bronze_load"),
+            ("Notebook", "nb_gold_build"),
+            ("Notebook", "nb_maintenance"),
+            ("Notebook", "nb_silver_merge"),
+            ("Notebook", "nb_stream_events"),
+            ("KQLQueryset", "qs_events"),
+            ("Warehouse", "wh_ledger"),
+        ]
+    )
+]
+
 Hook = Callable[[Request], Reply | None]
 
 
@@ -90,13 +113,7 @@ class FakeFabric:
             {"activityName": "nb_silver_merge", "status": "Succeeded"},
         ]
         self.rows: list[list[object]] = [[0]]
-        self.items: list[object] = [
-            {"id": LH, "type": "Lakehouse", "displayName": "ledger"},
-            {"id": PL, "type": "DataPipeline", "displayName": "pl_ledger_daily"},
-            {"id": EH, "type": "Eventhouse", "displayName": "eh_ledger"},
-            {"type": "Notebook", "displayName": "nb_quality", "id": WS},
-            {"type": "SQLEndpoint", "id": WS},
-        ]
+        self.items: list[object] = [*SMALL_ITEMS, *OTHER_ITEMS]
         self.hook: Hook | None = None
         self.uploads: dict[str, bytes] = {}
 

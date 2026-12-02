@@ -30,6 +30,7 @@ from proof_tools import (
     NAME,
     PL,
     REFUSED,
+    SMALL_ITEMS,
     START,
     WS,
     FakeFabric,
@@ -87,8 +88,8 @@ def test_create_refuses_odd_replies(answer: Reply, message: str) -> None:
 def test_list_items_follows_the_continuation_token() -> None:
     fake = FakeFabric()
     pages = [
-        reply(200, {"value": fake.items[:1], "continuationToken": "a b/c"}),
-        reply(200, {"value": fake.items[1:], "continuationToken": ""}),
+        reply(200, {"value": SMALL_ITEMS[:1], "continuationToken": "a b/c"}),
+        reply(200, {"value": SMALL_ITEMS[1:], "continuationToken": ""}),
     ]
     fake.hook = lambda r: pages.pop(0) if "/items" in r.url else None
     ctx, _ = make_context(fake)

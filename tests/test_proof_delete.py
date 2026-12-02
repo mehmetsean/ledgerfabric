@@ -4,6 +4,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from ledgerfabric.pipeline import clean
 from ledgerfabric.proof_http import ProofError, Reply, Request
 from ledgerfabric.proof_steps import (
     DELETE_DEADLINE,
@@ -44,7 +45,8 @@ def test_the_name_guard_agrees_with_a_plain_reference(name: str) -> None:
     if reference(name):
         assert check_proof_name(name) == name
     else:
-        with pytest.raises(ProofError, match=r"^refusing to delete workspace "):
+        message = REFUSED.format(clean(name))
+        with pytest.raises(ProofError, match=f"^{re.escape(message)}$"):
             check_proof_name(name)
 
 
@@ -53,7 +55,8 @@ def test_the_name_guard_agrees_with_a_plain_reference(name: str) -> None:
 def test_delete_sends_nothing_for_a_name_without_the_prefix(name: str) -> None:
     fake = FakeFabric()
     ctx, _ = make_context(fake)
-    with pytest.raises(ProofError, match=r"^refusing to delete workspace "):
+    message = REFUSED.format(clean(name))
+    with pytest.raises(ProofError, match=f"^{re.escape(message)}$"):
         delete_workspace(ctx, WS, name)
     assert fake.requests == []
 
@@ -150,3 +153,13 @@ def test_delete_stops_on_another_status_after_the_delete() -> None:
     message = "confirm delete failed: HTTP 403 InsufficientPrivileges"
     with pytest.raises(ProofError, match=re.escape(message)):
         delete_workspace(ctx, WS, NAME)
+
+
+def test_delete_fails_when_the_workspace_is_gone_before_the_delete() -> None:
+    fake = FakeFabric()
+    fake.hook = lambda r: reply(404, {"errorCode": "WorkspaceNotFound"})
+    ctx, _ = make_context(fake)
+    message = "read workspace before delete failed: HTTP 404 WorkspaceNotFound"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        delete_workspace(ctx, WS, NAME)
+    assert "DELETE" not in [r.method for r in fake.requests]

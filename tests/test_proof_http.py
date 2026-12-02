@@ -199,23 +199,32 @@ def test_socket_and_http_errors_become_one_clean_line(
 
 
 @pytest.mark.parametrize(
-    "url",
+    ("url", "shown"),
     [
-        "http://api.fabric.microsoft.com/v1/workspaces",
-        "https://user:pw@api.fabric.microsoft.com/v1",
-        "https://api.fabric.microsoft.com:8443/v1",
-        "https://api.fabric.microsoft.com/v1#frag",
-        "https://example.com/v1",
-        "https://api.fabric.microsoft.com.example.com/v1",
-        "https://evil.example/x.kusto.fabric.microsoft.com",
-        "https://a_b.kusto.fabric.microsoft.com/v1",
-        "https://-a.kusto.fabric.microsoft.com/v1",
-        "https://.kusto.fabric.microsoft.com/v1",
+        ("http://api.fabric.microsoft.com/v1/workspaces", "api.fabric.microsoft.com"),
+        ("https://user:pw@api.fabric.microsoft.com/v1", "api.fabric.microsoft.com"),
+        ("https://api.fabric.microsoft.com:8443/v1", "api.fabric.microsoft.com"),
+        ("https://api.fabric.microsoft.com/v1#frag", "api.fabric.microsoft.com"),
+        ("https://example.com/v1", "example.com"),
+        (
+            "https://api.fabric.microsoft.com.example.com/v1",
+            "api.fabric.microsoft.com.example.com",
+        ),
+        ("https://evil.example/x.kusto.fabric.microsoft.com", "evil.example"),
+        (
+            "https://a_b.kusto.fabric.microsoft.com/v1",
+            "a_b.kusto.fabric.microsoft.com",
+        ),
+        ("https://-a.kusto.fabric.microsoft.com/v1", "-a.kusto.fabric.microsoft.com"),
+        ("https://.kusto.fabric.microsoft.com/v1", ".kusto.fabric.microsoft.com"),
+        ("file:///etc/passwd", "file:///etc/passwd"),
+        ("https://\u202e.example/v1", "\\u202e.example"),
     ],
 )
-def test_the_transport_refuses_other_hosts_and_forms(url: str) -> None:
+def test_the_transport_refuses_other_hosts_and_forms(url: str, shown: str) -> None:
     sender, _ = transport([b"never"])
-    with pytest.raises(ProofError, match=re.escape("refusing a request to ")):
+    message = f"refusing a request to {shown}"
+    with pytest.raises(ProofError, match=f"^{re.escape(message)}$"):
         sender.send(get(url))
     assert FakeConn.made == []
 
@@ -339,7 +348,8 @@ def test_token_life_edges_are_accepted() -> None:
 )
 def test_tokens_for_other_scopes_are_refused(scope: str) -> None:
     tokens, server, _ = make_tokens([])
-    with pytest.raises(ProofError, match=re.escape("refusing a token for ")):
+    message = f"refusing a token for {scope}"
+    with pytest.raises(ProofError, match=f"^{re.escape(message)}$"):
         tokens.get(scope)
     assert server.requests == []
 
@@ -523,5 +533,7 @@ def test_the_socket_guard_blocks_every_send_path(
 ) -> None:
     kind = socket.SOCK_DGRAM if name.startswith("send") else socket.SOCK_STREAM
     with socket.socket(socket.AF_INET, kind) as sock:
-        with pytest.raises(AssertionError, match=re.escape("a proof test tried")):
+        with pytest.raises(
+            AssertionError, match=re.escape("a proof test tried to use the network")
+        ):
             getattr(sock, name)(*args)
