@@ -25,7 +25,7 @@ dev = [
     "fabric-cicd==1.4.0",
     "pytest==9.2.0",
     "pytest-cov==7.1.0",
-    "hypothesis==6.170.17",
+    "hypothesis==6.170.24",
     "ruff==0.17.6",
     "mypy==2.4.1",
     "synthbiz @ git+https://github.com/mehmetsean/synthbiz@e60de623bba11135dac1794a8e883bcc9b02face",
