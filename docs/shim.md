@@ -40,5 +40,5 @@ The notebooks in `workspace/` call no `notebookutils` or `mssparkutils` function
 
 - Run only trusted notebooks: `run_notebook` executes the cell text as Python.
 - The path rewrite is textual: a regex on quoted string literals, not a parse of the code. A notebook that builds a path from pieces is not mapped. The shim also maps a relative `Files/...` path given to the Python file API, which is assumed, not checked on Fabric, to resolve on Fabric only for Spark; `tests/test_shim.py::test_repo_notebooks_read_the_schema_through_the_mount` checks that the shipped notebooks pass no relative `Files` path to `Path`.
-- The bronze, silver, gold, stream, quality and maintenance notebooks import the `ledgerfabric` package. A Fabric environment with that package attached is not tried.
+- The bronze, silver, gold, stream, quality and maintenance notebooks import the `ledgerfabric` package. They bind the environment `env_ledgerfabric`, which gets the package wheel only in the copy that `make proof-files` builds; that environment has never been published or run on Fabric.
 - Spark local mode is not a Fabric Spark pool.
