@@ -374,12 +374,15 @@ def test_a_far_wrong_rate_is_found_at_the_shortest_sequence() -> None:
     assert any("merge input_rows_per_s is 102" in line for line in found), found
 
 
-def test_both_pages_state_the_shortest_timing() -> None:
+def test_the_benchmark_page_states_the_shortest_timing_and_the_cap() -> None:
     sentence = "The check refuses a recorded merge or full reload time below 1 second."
+    cap = f"It prints at most {rr.MAX_PROBLEMS} mismatch lines"
     claims = rr.benchmark_claims(rr.parse_record(GOOD), {12: numbers(12, 100)}, True)
     assert sentence in claims
-    for name in (rr.README, rr.BENCH):
-        assert (ROOT / name).read_text(encoding="utf-8").count(sentence) == 1
+    assert any(cap in claim for claim in claims)
+    bench = (ROOT / rr.BENCH).read_text(encoding="utf-8")
+    assert bench.count(sentence) == 1
+    assert bench.count(cap) == 1
 
 
 @pytest.mark.parametrize(

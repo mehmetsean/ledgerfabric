@@ -114,6 +114,20 @@ def test_the_dry_run_names_the_chosen_environment(
     assert lines(out)[2] == "2 deploy workspace/ with fabric-cicd for environment PROD"
 
 
+def test_the_dry_run_names_the_last_part_of_the_workspace_folder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    space = tmp_path / "out" / "proof-workspace"
+    shutil.copytree(ROOT / "workspace", space)
+    monkeypatch.chdir(tmp_path)
+    made, out, _ = hooks(NoTransport(), NoEnv())
+    assert main(["--workspace", "out/proof-workspace"], made) == 0
+    assert (
+        lines(out)[2]
+        == "2 deploy proof-workspace/ with fabric-cicd for environment PPE"
+    )
+
+
 def test_make_proof_plan_runs_the_dry_run() -> None:
     text = (ROOT / "Makefile").read_text(encoding="utf-8")
     assert (

@@ -12,11 +12,7 @@ Synthetic data, seed 42, 12 months, computed from the CSV files with the Python 
 
 The incremental silver MERGE was also timed against a full reload of silver and gold from all bronze rows: [docs/benchmark.md](docs/benchmark.md).
 
-Check the numbers in this README, [docs/limits.md](docs/limits.md) and [docs/benchmark.md](docs/benchmark.md) with `make numbers` (a part of `make all`) or `.venv/bin/python scripts/reproduce_readme.py --check`. It exits 1 if a number differs.
-
-It prints at most 40 mismatch lines and then a count of the rest. Data counts and repo counts are computed again from the code, the files in the repo and the synthbiz CSV files. Delta file counts, load averages, dates, commits, the machine line and run settings of the timing runs are only compared with [benchmarks/measured.json](benchmarks/measured.json), a record of hand runs.
-
-Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded merge or full reload time below 1 second. A short list of fixed phrases (list markers, exit codes, example values) is exempt, each with its reason in the script, and so are the file paths of decision records that exist.
+Check the numbers in this README, [docs/limits.md](docs/limits.md) and [docs/benchmark.md](docs/benchmark.md) with `make numbers` (a part of `make all`) or `.venv/bin/python scripts/reproduce_readme.py --check`. It exits 1 if a number differs. What it computes again and what it only compares with a record is in [How the number check works](docs/benchmark.md#how-the-number-check-works).
 
 ## Result
 

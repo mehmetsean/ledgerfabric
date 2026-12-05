@@ -21,7 +21,7 @@ dry run: nothing is sent and no credential is read
 a real run needs --execute, --files, --evidence, --confirm and FABRIC_TENANT_ID, FABRIC_CLIENT_ID, FABRIC_CLIENT_SECRET, FABRIC_CAPACITY_ID
 ```
 
-`--environment PROD` changes line 2 (`tests/test_proof.py::test_the_dry_run_names_the_chosen_environment`). A broken queryset ends the dry run with one line and exit code 2 (`tests/test_proof.py::test_the_plan_names_a_broken_queryset`).
+Line 2 names the last part of the folder passed to `--workspace`, which is `workspace/` by default. A real run as written in the steps below passes `--workspace out/proof-workspace`, so its plan says `deploy proof-workspace/` (`tests/test_proof.py::test_the_dry_run_names_the_last_part_of_the_workspace_folder`). `--environment PROD` changes line 2 (`tests/test_proof.py::test_the_dry_run_names_the_chosen_environment`). A broken queryset ends the dry run with one line and exit code 2 (`tests/test_proof.py::test_the_plan_names_a_broken_queryset`).
 
 ## What `--execute` would do
 

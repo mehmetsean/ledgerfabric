@@ -502,8 +502,6 @@ def readme_claims(
         "--equality-only`",
         "which exits 1 if silver or gold differ or a compared table is empty.",
         f"JDK {JDK_MAJOR} must be on the PATH",
-        f"It prints at most {MAX_PROBLEMS} mismatch lines and then a count of the "
-        "rest.",
         f"To check merge against full reload on {MONTHS} months of synthetic data: "
         f"`.venv/bin/python benchmarks/run.py --months {MONTHS} --equality-only`",
         f"Synthetic data, seed {SEED}, {MONTHS} months",
@@ -522,7 +520,6 @@ def readme_claims(
         timing_sentence(record),
         record_note(record, changed),
         readme_limit(record),
-        SHORTEST_NOTE,
     ]
 
 
@@ -626,6 +623,8 @@ def benchmark_claims(
         f"{replays} planted replays and {amends} planted amendment per batch after "
         "the first",
         SHORTEST_NOTE,
+        f"It prints at most {MAX_PROBLEMS} mismatch lines and then a count of the "
+        "rest.",
     ]
     sizes = record["sizes"]
     claims += [size_block(item, data[item["months"]]) for item in sizes]
