@@ -12,6 +12,7 @@ import list_licenses
 import pytest
 from list_licenses import NAMES, license_of, needed_by
 
+from ledgerfabric import __version__
 from ledgerfabric.env import PINS
 from ledgerfabric.kql import FORMS, MAX_ENTRIES, MAX_FINDINGS, POLICY_FLAGS, RULES
 from ledgerfabric.kql import MAX_CHARS as MAX_KQL_CHARS
@@ -515,3 +516,9 @@ def test_the_warehouse_grain_notes_follow_the_twin_selects() -> None:
     for name in ("docs/warehouse.md", "docs/limits.md"):
         assert note in read(name), name
         assert rows in read(name), name
+
+
+def test_the_changelog_top_heading_is_the_package_version() -> None:
+    headings = re.findall(r"^## (.+)$", read("CHANGELOG.md"), re.MULTILINE)
+    assert headings
+    assert headings[0] == __version__
