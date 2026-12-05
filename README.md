@@ -1,6 +1,6 @@
 # ledgerfabric
 
-ledgerfabric is one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git. `make all` runs the checks and tests on a laptop, and docs/status.md lists which parts ran locally and which are marked "not run". Nothing has run on Microsoft Fabric.
+ledgerfabric is one finance ledger flow on synthetic data, laid out after the Microsoft Fabric Git format, not checked against a real export. `make all` runs the checks and tests on a laptop, and docs/status.md lists which parts ran locally and which are marked "not run". Nothing has run on Microsoft Fabric.
 
 ## What this shows
 
