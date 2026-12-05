@@ -1,5 +1,6 @@
 import json
 import re
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
@@ -120,9 +121,11 @@ def test_twenty_tables_is_the_limit(files: Path) -> None:
     assert found["silver_t0"] == 2
 
 
-def rows_of(log: list[bytes]) -> int | None:
+def rows_of(log: Sequence[bytes | None], checkpoint: bytes | None = None) -> int | None:
     fake = FakeFabric()
-    fake.logs = {"t": log}
+    fake.logs = {"t": list(log)}
+    if checkpoint is not None:
+        fake.checkpoints["t"] = checkpoint
     ctx, _ = make_context(fake)
     return table_rows(ctx, WS, LH, "t")
 
@@ -138,6 +141,27 @@ def test_removed_files_leave_the_count() -> None:
         b"\n" + commit({"txn": {"appId": "x"}}, {"cdc": {"path": "z"}}) + b"\n \n",
     ]
     assert rows_of(log) == 5
+
+
+def test_a_log_that_starts_after_a_checkpoint_is_refused() -> None:
+    log: list[bytes | None] = [None, commit(add("a", 5))]
+    message = "the log of t starts after a checkpoint; not read"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        rows_of(log, b'{"version": 10, "size": 3}')
+    assert rows_of(log) is None
+
+
+def test_a_checkpoint_next_to_a_full_log_is_not_needed() -> None:
+    log: list[bytes | None] = [commit(add("a", 5)), commit(add("b", 2))]
+    assert rows_of(log, b'{"version": 1, "size": 2}') == 7
+
+
+def test_paths_are_compared_after_url_decoding() -> None:
+    log: list[bytes | None] = [
+        commit(add("a%20b", 5), add("c", 2)),
+        commit(remove("a b")),
+    ]
+    assert rows_of(log) == 2
 
 
 def test_an_empty_table_counts_zero() -> None:

@@ -510,6 +510,7 @@ def test_the_proof_page_shows_the_plan_and_the_limits_of_the_code() -> None:
         f"until a read answers 404, at most {MAX_COMMITS} commits",
         f"a log of {MAX_COMMITS} or more commits",
         f"must name 1 to {MAX_TABLES} tables",
+        "starts after a checkpoint; not read`",
         "`batch_`, 1 to 9 digits and an optional `_YYYY-MM`",
         "The gold tables "
         + ", ".join(f"`{name}`" for name in GOLD[:-1])

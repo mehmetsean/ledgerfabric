@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from ledgerfabric.items import no_duplicates
 from ledgerfabric.pipeline import clean
@@ -88,6 +89,7 @@ def file_key(action: dict[str, Any]) -> tuple[str, str]:
     path = action.get("path")
     if not isinstance(path, str) or not path:
         raise ProofError("a log action has no path")
+    path = unquote(path)
     vector = action.get("deletionVector")
     if vector is None:
         return path, ""
@@ -138,8 +140,11 @@ def table_rows(ctx: Context, space: str, lakehouse: str, table: str) -> int | No
         what = f"read log of {table}"
         url = f"{base}/{version:020d}.json"
         reply = call(ctx, "GET", url, what, (200, 404), scope=STORAGE_SCOPE)
+        if reply.status == 404 and version:
+            return sum(live.values())
         if reply.status == 404:
-            return sum(live.values()) if version else None
+            refuse_checkpoint(ctx, base, table)
+            return None
         try:
             text = reply.body.decode("utf-8")
         except UnicodeDecodeError:
@@ -149,6 +154,14 @@ def table_rows(ctx: Context, space: str, lakehouse: str, table: str) -> int | No
         except ProofError as error:
             raise ProofError(f"{table} commit {version}: {error}") from None
     raise ProofError(f"{table} has {MAX_COMMITS} or more commits; not read")
+
+
+def refuse_checkpoint(ctx: Context, base: str, table: str) -> None:
+    url = f"{base}/_last_checkpoint"
+    what = f"read checkpoint of {table}"
+    reply = call(ctx, "GET", url, what, (200, 404), scope=STORAGE_SCOPE)
+    if reply.status == 200:
+        raise ProofError(f"the log of {table} starts after a checkpoint; not read")
 
 
 def row_counts(

@@ -193,7 +193,10 @@ class FakeFabric:
         self.items: list[object] = [*SMALL_ITEMS, *OTHER_ITEMS]
         self.hook: Hook | None = None
         self.uploads: dict[str, bytes] = {}
-        self.logs: dict[str, list[bytes]] = {name: table_log(name) for name in EXPECTED}
+        self.logs: dict[str, list[bytes | None]] = {
+            name: list(table_log(name)) for name in EXPECTED
+        }
+        self.checkpoints: dict[str, bytes] = {}
 
     def send(self, request: Request) -> Reply:
         self.requests.append(request)
@@ -221,10 +224,15 @@ class FakeFabric:
         if parts.hostname == "onelake.dfs.fabric.microsoft.com" and "/Tables/" in path:
             table, _, name = path.split("/Tables/", 1)[1].split("/")
             log = self.logs.get(table, [])
-            version = int(name.removesuffix(".json"))
-            if method != "GET" or version >= len(log):
+            if method == "GET" and name == "_last_checkpoint":
+                if table in self.checkpoints:
+                    return Reply(200, {}, self.checkpoints[table])
                 return reply(404, {"errorCode": "PathNotFound"})
-            return Reply(200, {}, log[version])
+            version = int(name.removesuffix(".json"))
+            found = log[version] if method == "GET" and version < len(log) else None
+            if found is None:
+                return reply(404, {"errorCode": "PathNotFound"})
+            return Reply(200, {}, found)
         if parts.hostname == "onelake.dfs.fabric.microsoft.com":
             key = path.split("/Files/", 1)[1]
             if method == "PUT":
