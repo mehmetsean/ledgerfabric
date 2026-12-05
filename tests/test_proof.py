@@ -21,6 +21,7 @@ from ledgerfabric.proof import (
     main,
     real_hooks,
 )
+from ledgerfabric.proof_counts import GOLD, MAX_COMMITS, MAX_TABLES
 from ledgerfabric.proof_http import (
     CALL_TIMEOUT,
     MAX_REPLY,
@@ -61,11 +62,11 @@ PLAN = [
     "1 create workspace ledgerfabric-proof-<16 hex digits> on FABRIC_CAPACITY_ID",
     "2 deploy workspace/ with fabric-cicd for environment PPE",
     "3 upload --files to the Files folder of lakehouse ledger (needs"
-    " schema/tables.json and batches/batch_001_2025-01/)",
-    "4 run pipeline pl_ledger_daily (jobType Pipeline) with its defaults, poll for"
-    " up to 60 minutes, read the activity runs",
-    "5 row counts through the SQL endpoint: needs a TDS client for the SQL"
-    " endpoint; not coded",
+    " schema/tables.json and one folder batches/<batch_id>/)",
+    "4 run pipeline pl_ledger_daily (jobType Pipeline) with batch_id set to"
+    " <batch_id>, poll for up to 60 minutes, read the activity runs",
+    "5 row counts from the Delta logs of the lakehouse tables through OneLake:"
+    " bronze and silver against batches/<batch_id>/, gold tables must exist",
     "6 run the 3 queries of qs_events on kdb_events and expect 1, 0 and 0 rows (no"
     " step loads events)",
     "7 delete the workspace in a finally block and confirm it is gone",
@@ -151,16 +152,7 @@ def odd_title(data: Any) -> None:
     data["queryset"]["tabs"][2]["title"] = "lines_by\u202e"
 
 
-def no_batch(data: Any) -> None:
-    del data["properties"]["parameters"]["batch_id"]
-
-
-def odd_batch(data: Any) -> None:
-    data["properties"]["parameters"]["batch_id"]["defaultValue"] = "../x"
-
-
 QUERYSET = "qs_events.KQLQueryset/RealTimeQueryset.json"
-PIPELINE = "pl_ledger_daily.DataPipeline/pipeline-content.json"
 
 
 @pytest.mark.parametrize(
@@ -170,11 +162,9 @@ PIPELINE = "pl_ledger_daily.DataPipeline/pipeline-content.json"
         (QUERYSET, odd_queryset, "the queryset has no tabs"),
         (QUERYSET, blank_query, "a queryset tab needs a title and a query text"),
         (QUERYSET, odd_title, "no expected row count for query lines_by\\u202e"),
-        (PIPELINE, no_batch, "the pipeline has no batch_id default"),
-        (PIPELINE, odd_batch, "the batch_id default is not a plain folder name"),
     ],
 )
-def test_the_plan_names_a_broken_queryset_or_batch_default(
+def test_the_plan_names_a_broken_queryset(
     name: str, change: Any, message: str, tmp_path: Path
 ) -> None:
     copy = tmp_path / "workspace"
@@ -295,7 +285,6 @@ def test_a_broken_workspace_folder_stops_before_any_request(
 ) -> None:
     copy = tmp_path / "ws"
     shutil.copytree(ROOT / "workspace", copy)
-    shutil.copytree(ROOT / "deploy", tmp_path / "deploy")
     (copy / "parameter.yml").write_text("find_replace: 5\n", encoding="utf-8")
     fake = FakeFabric()
     made, out, _ = hooks(fake)
@@ -343,14 +332,20 @@ def test_the_evidence_folder_must_be_a_real_folder(
 
 def test_collect_files_lists_every_file_in_order(files: Path) -> None:
     (files / "batches" / BATCH / "ar_invoices.csv").write_bytes(b"a\n")
-    assert [rel for rel, _ in collect_files(files, BATCH)] == [
-        f"batches/{BATCH}/ar_invoices.csv",
+    names = ["ap_invoices", "ap_payments", "ar_invoices", "ar_receipts"]
+    found, batch = collect_files(files)
+    assert batch == BATCH
+    assert [rel for rel, _ in found] == [
+        *[f"batches/{BATCH}/{name}.csv" for name in names],
         f"batches/{BATCH}/journal_lines.csv",
         "schema/tables.json",
     ]
 
 
-NEEDS = "--files needs schema/tables.json and CSV files in batches/batch_001_2025-01/"
+NEEDS = (
+    "--files needs schema/tables.json and one folder batches/<batch_id>/ with CSV"
+    " files, named batch_<digits> with an optional _YYYY-MM"
+)
 TOO_BIG = f"not a file of 1 to {MAX_FILE_BYTES} bytes or a folder within 4 levels"
 
 
@@ -386,13 +381,23 @@ def drop_schema(files: Path) -> None:
 
 
 def drop_csv(files: Path) -> None:
-    (files / "batches" / BATCH / "journal_lines.csv").rename(
-        files / "batches" / BATCH / "journal_lines.txt"
-    )
+    found = sorted((files / "batches" / BATCH).glob("*.csv"))
+    assert len(found) == 5
+    for path in found:
+        path.rename(path.with_suffix(".txt"))
 
 
-def other_batch(files: Path) -> None:
-    (files / "batches" / BATCH).rename(files / "batches" / "batch_002")
+def odd_batch(files: Path) -> None:
+    (files / "batches" / BATCH).rename(files / "batches" / "batch-002")
+
+
+def two_batches(files: Path) -> None:
+    shutil.copytree(files / "batches" / BATCH, files / "batches" / "batch_002")
+
+
+def csv_outside(files: Path) -> None:
+    drop_csv(files)
+    (files / "batches" / "x.csv").write_bytes(b"a\n")
 
 
 @pytest.mark.parametrize(
@@ -406,7 +411,9 @@ def other_batch(files: Path) -> None:
         (make_many, f"--files holds more than {MAX_FILES} files or 67108864 bytes"),
         (drop_schema, NEEDS),
         (drop_csv, NEEDS),
-        (other_batch, NEEDS),
+        (odd_batch, NEEDS),
+        (two_batches, NEEDS),
+        (csv_outside, NEEDS),
     ],
 )
 def test_the_files_folder_is_checked_before_any_request(
@@ -424,12 +431,12 @@ def test_a_files_folder_at_the_depth_limit_is_read(files: Path) -> None:
     deep = files / "a" / "b" / "c" / "d"
     deep.mkdir(parents=True)
     (deep / "x.txt").write_bytes(b"x")
-    assert "a/b/c/d/x.txt" in [rel for rel, _ in collect_files(files, BATCH)]
+    assert "a/b/c/d/x.txt" in [rel for rel, _ in collect_files(files)[0]]
 
 
 @pytest.mark.parametrize("kind", ["missing", "file", "link"])
 def test_the_files_argument_must_be_a_real_folder(
-    kind: str, tmp_path: Path, evidence: Path
+    kind: str, tmp_path: Path, files: Path, evidence: Path
 ) -> None:
     target = tmp_path / "f"
     if kind == "file":
@@ -450,7 +457,7 @@ def test_an_unreadable_subfolder_is_one_clean_line(files: Path) -> None:
         with pytest.raises(
             ProofError, match=re.escape(f"cannot list batches/{BATCH}/")
         ):
-            collect_files(files, BATCH)
+            collect_files(files)
     finally:
         locked.chmod(0o755)
 
@@ -474,7 +481,7 @@ def test_a_file_that_vanishes_during_the_listing_is_one_clean_line(
 
     monkeypatch.setattr(os, "scandir", lambda path: Listing())
     with pytest.raises(ProofError, match=re.escape("cannot read x.csv")):
-        collect_files(files, BATCH)
+        collect_files(files)
 
 
 def test_the_proof_page_shows_the_plan_and_the_limits_of_the_code() -> None:
@@ -500,6 +507,13 @@ def test_the_proof_page_shows_the_plan_and_the_limits_of_the_code() -> None:
         f"({RETRY_WAIT} seconds when missing",
         f"within {int(RETRY_SECONDS)} seconds of the first",
         f"(paged, at most {MAX_PAGES} pages)",
+        f"until a read answers 404, at most {MAX_COMMITS} commits",
+        f"a log of {MAX_COMMITS} or more commits",
+        f"must name 1 to {MAX_TABLES} tables",
+        "`batch_`, 1 to 9 digits and an optional `_YYYY-MM`",
+        "The gold tables "
+        + ", ".join(f"`{name}`" for name in GOLD[:-1])
+        + f" and `{GOLD[-1]}` must exist",
         "expected row counts are "
         + ", ".join(str(n) for n in list(EXPECTED_ROWS.values())[:-1])
         + f" and {list(EXPECTED_ROWS.values())[-1]}",

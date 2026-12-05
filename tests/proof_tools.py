@@ -12,6 +12,7 @@ import pytest
 
 from ledgerfabric.deploy import Api
 from ledgerfabric.proof import NOTICE, Hooks
+from ledgerfabric.proof_build import ENVIRONMENT, LIBRARIES, WHEEL
 from ledgerfabric.proof_http import Context, Reply, Request, Tokens
 
 WS = "aaaaaaaa-0000-1111-2222-bbbbbbbbbbbb"
@@ -60,6 +61,7 @@ OTHER_ITEMS: list[object] = [
     {"id": f"22222222-0000-0000-0000-{n:012d}", "type": kind, "displayName": name}
     for n, (kind, name) in enumerate(
         [
+            ("Environment", "env_ledgerfabric"),
             ("KQLDatabase", "kdb_events"),
             ("Notebook", "nb_bronze_load"),
             ("Notebook", "nb_gold_build"),
@@ -73,6 +75,57 @@ OTHER_ITEMS: list[object] = [
 ]
 
 Hook = Callable[[Request], Reply | None]
+
+SPEC = json.loads((ROOT / "config" / "tables.json").read_text(encoding="utf-8"))
+KEYS_IN_BATCH = {
+    "journal_lines": ["L1", "L2", "L1"],
+    "ar_invoices": ["I1"],
+    "ar_receipts": ["R1"],
+    "ap_invoices": ["P1", "P2"],
+    "ap_payments": [],
+}
+EXPECTED: dict[str, int | None] = {
+    "bronze_journal_lines": 3,
+    "silver_journal_lines": 2,
+    "bronze_ar_invoices": 1,
+    "silver_ar_invoices": 1,
+    "bronze_ar_receipts": 1,
+    "silver_ar_receipts": 1,
+    "bronze_ap_invoices": 2,
+    "silver_ap_invoices": 2,
+    "bronze_ap_payments": 0,
+    "silver_ap_payments": 0,
+    "gold_trial_balance": None,
+    "gold_ar_open_items": None,
+    "gold_ap_open_items": None,
+}
+GOLD_ROWS = 4
+
+
+def add(path: str, rows: int) -> dict[str, object]:
+    stats = json.dumps({"numRecords": rows, "minValues": {}, "maxValues": {}})
+    return {"add": {"path": path, "size": 10, "dataChange": True, "stats": stats}}
+
+
+def remove(path: str) -> dict[str, object]:
+    return {"remove": {"path": path, "dataChange": True}}
+
+
+def commit(*actions: dict[str, object]) -> bytes:
+    head = [{"commitInfo": {"operation": "WRITE"}}]
+    return "".join(json.dumps(a) + "\n" for a in [*head, *actions]).encode()
+
+
+def table_log(table: str) -> list[bytes]:
+    want = EXPECTED[table]
+    if want is None:
+        return [
+            commit({"protocol": {"minReaderVersion": 1}}, add("g.parquet", GOLD_ROWS))
+        ]
+    return [
+        commit({"metaData": {"id": "m"}}, add("a.parquet", 7), add("b.parquet", 1)),
+        commit(remove("a.parquet"), remove("b.parquet"), add("c.parquet", want)),
+    ]
 
 
 @pytest.fixture(autouse=True)
@@ -140,6 +193,7 @@ class FakeFabric:
         self.items: list[object] = [*SMALL_ITEMS, *OTHER_ITEMS]
         self.hook: Hook | None = None
         self.uploads: dict[str, bytes] = {}
+        self.logs: dict[str, list[bytes]] = {name: table_log(name) for name in EXPECTED}
 
     def send(self, request: Request) -> Reply:
         self.requests.append(request)
@@ -164,6 +218,13 @@ class FakeFabric:
         if parts.hostname == "login.microsoftonline.com":
             scope = parse_qs((request.body or b"").decode())["scope"][0]
             return reply(200, {"access_token": f"tok:{scope}", "expires_in": 3600})
+        if parts.hostname == "onelake.dfs.fabric.microsoft.com" and "/Tables/" in path:
+            table, _, name = path.split("/Tables/", 1)[1].split("/")
+            log = self.logs.get(table, [])
+            version = int(name.removesuffix(".json"))
+            if method != "GET" or version >= len(log):
+                return reply(404, {"errorCode": "PathNotFound"})
+            return Reply(200, {}, log[version])
         if parts.hostname == "onelake.dfs.fabric.microsoft.com":
             key = path.split("/Files/", 1)[1]
             if method == "PUT":
@@ -272,7 +333,17 @@ def files(tmp_path: Path) -> Path:
     shutil.copy(ROOT / "config" / "tables.json", folder / "schema" / "tables.json")
     batch = folder / "batches" / BATCH
     batch.mkdir(parents=True)
-    (batch / "journal_lines.csv").write_bytes(b"line_id,amount\nL1,10\n")
+    for name, keys in KEYS_IN_BATCH.items():
+        columns = list(SPEC[name]["columns"])
+        lines = [",".join(columns)]
+        lines += [",".join([key] + ["x"] * (len(columns) - 1)) for key in keys]
+        (batch / f"{name}.csv").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    space = tmp_path / "workspace"
+    shutil.copytree(ROOT / "workspace", space)
+    shutil.copytree(ROOT / "deploy", tmp_path / "deploy")
+    libraries = space / ENVIRONMENT / LIBRARIES
+    libraries.mkdir(parents=True)
+    (libraries / WHEEL).write_bytes(b"PK fake wheel")
     return folder
 
 
@@ -293,7 +364,7 @@ def real_args(files: Path, evidence: Path, *extra: str) -> list[str]:
         "--confirm",
         CAPACITY,
         "--workspace",
-        str(ROOT / "workspace"),
+        str(files.parent / "workspace"),
         *extra,
     ]
 

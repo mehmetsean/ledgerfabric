@@ -198,10 +198,15 @@ def test_upload_stops_on_a_failed_append(tmp_path: Path) -> None:
 def test_start_job_reads_the_job_id_and_wait() -> None:
     fake = FakeFabric()
     ctx, _ = make_context(fake)
-    assert start_job(ctx, WS, PL) == (JOB, 20)
+    assert start_job(ctx, WS, PL, "batch_007") == (JOB, 20)
     assert fake.calls() == [
         f"POST {API}/workspaces/{WS}/items/{PL}/jobs/instances?jobType=Pipeline"
     ]
+    sent = fake.requests[-1]
+    assert json.loads(sent.body or b"") == {
+        "executionData": {"parameters": {"batch_id": "batch_007"}}
+    }
+    assert sent.headers["Content-Type"] == "application/json"
 
 
 @pytest.mark.parametrize(
@@ -231,7 +236,7 @@ def test_start_job_refuses_odd_locations(location: str, message: str) -> None:
     fake.hook = lambda r: reply(202, headers={"location": location})
     ctx, _ = make_context(fake)
     with pytest.raises(ProofError, match=re.escape(message)):
-        start_job(ctx, WS, PL)
+        start_job(ctx, WS, PL, "batch_007")
 
 
 def test_start_job_accepts_upper_case_ids_in_the_location() -> None:
@@ -239,7 +244,7 @@ def test_start_job_accepts_upper_case_ids_in_the_location() -> None:
     where = f"{API}/workspaces/{WS.upper()}/items/{PL}/jobs/instances/{JOB.upper()}"
     fake.hook = lambda r: reply(202, headers={"location": where})
     ctx, _ = make_context(fake)
-    assert start_job(ctx, WS, PL) == (JOB, 30)
+    assert start_job(ctx, WS, PL, "batch_007") == (JOB, 30)
 
 
 def test_poll_waits_then_returns_the_final_status() -> None:

@@ -11,12 +11,12 @@ from proof_tools import (
     CAPACITY,
     CLEANUP,
     EH,
+    EXPECTED,
     JOB,
     KUSTO,
     LH,
     NAME,
     PL,
-    ROOT,
     SECRET,
     STAMP,
     WS,
@@ -53,16 +53,22 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
     assert code == 0
     base = f"https://onelake.dfs.fabric.microsoft.com/{WS}/{LH}/Files"
     uploads = []
-    for rel, size in (
-        (f"batches/{BATCH}/journal_lines.csv", 21),
-        ("schema/tables.json", (files / "schema" / "tables.json").stat().st_size),
-    ):
+    names = ["ap_invoices", "ap_payments", "ar_invoices", "ar_receipts"]
+    rels = [f"batches/{BATCH}/{n}.csv" for n in [*names, "journal_lines"]]
+    for rel in [*rels, "schema/tables.json"]:
+        size = (files / rel).stat().st_size
         uploads += [
             f"PUT {base}/{rel}?resource=file",
             f"PATCH {base}/{rel}?action=append&position=0",
             f"PATCH {base}/{rel}?action=flush&position={size}",
         ]
     job = f"{API}/workspaces/{WS}/items/{PL}/jobs/instances"
+    tables = f"https://onelake.dfs.fabric.microsoft.com/{WS}/{LH}/Tables"
+    logs = [
+        f"GET {tables}/{table}/_delta_log/{version:020d}.json"
+        for table in EXPECTED
+        for version in range(3 if EXPECTED[table] is not None else 2)
+    ]
     runs = f"{API}/workspaces/{WS}/datapipelines/pipelineruns/{JOB}"
     assert fake.calls() == [
         f"POST {API}/workspaces",
@@ -72,6 +78,7 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
         f"GET {job}/{JOB}",
         f"GET {job}/{JOB}",
         f"POST {runs}/queryactivityruns",
+        *logs,
         f"GET {API}/workspaces/{WS}/eventhouses/{EH}",
         f"POST {KUSTO}/v1/rest/query",
         f"POST {KUSTO}/v1/rest/query",
@@ -84,7 +91,7 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
     workspace = api.calls[0][1]
     assert workspace["workspace_id"] == WS
     assert workspace["environment"] == "PPE"
-    assert workspace["repository_directory"] == str(ROOT / "workspace")
+    assert workspace["repository_directory"] == str(files.parent / "workspace")
     assert [name for name, _ in api.calls] == ["workspace", "publish"]
     assert api.token.token == "tok:https://api.fabric.microsoft.com/.default"
     assert out[:3] == [
@@ -96,15 +103,15 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
     assert out[4] == f"evidence written to {evidence / STAMP}"
     assert out[5:] == [
         f"create workspace: ok {WS}",
-        "deploy: ok 12 items found",
-        "upload files: ok 2 files",
+        "deploy: ok 13 items found",
+        "upload files: ok 6 files",
         "run pipeline: ok Completed",
         "activity runs: ok 2 activity runs Succeeded",
-        "row counts: not coded needs a TDS client for the SQL endpoint; not coded",
+        "row counts: ok 13 tables, bronze and silver rows as expected",
         "kql queries: ok 3 queries ran, rows: 1, 0, 0",
         "delete workspace: ok gone: GET answers 404",
         f"write evidence: ok {STAMP}",
-        "result: coded steps passed; not coded: row counts through the SQL endpoint",
+        "result: passed",
     ]
     assert sorted(p.name for p in (evidence / STAMP).iterdir()) == [
         "activity_runs.json",
@@ -122,7 +129,7 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
         "ok",
         "ok",
         "ok",
-        "not coded",
+        "ok",
         "ok",
         "ok",
     ]
@@ -137,10 +144,21 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
         {"activityName": "nb_bronze_load", "status": "Succeeded", "errorCode": None},
         {"activityName": "nb_silver_merge", "status": "Succeeded", "errorCode": None},
     ]
-    assert read_evidence(evidence, "row_counts.json") == {
-        "status": "not coded",
-        "reason": "needs a TDS client for the SQL endpoint; not coded",
-    }
+    assert read_evidence(evidence, "row_counts.json") == [
+        {"table": "bronze_journal_lines", "rows": 3, "expected": 3},
+        {"table": "silver_journal_lines", "rows": 2, "expected": 2},
+        {"table": "bronze_ar_invoices", "rows": 1, "expected": 1},
+        {"table": "silver_ar_invoices", "rows": 1, "expected": 1},
+        {"table": "bronze_ar_receipts", "rows": 1, "expected": 1},
+        {"table": "silver_ar_receipts", "rows": 1, "expected": 1},
+        {"table": "bronze_ap_invoices", "rows": 2, "expected": 2},
+        {"table": "silver_ap_invoices", "rows": 2, "expected": 2},
+        {"table": "bronze_ap_payments", "rows": 0, "expected": 0},
+        {"table": "silver_ap_payments", "rows": 0, "expected": 0},
+        {"table": "gold_trial_balance", "rows": 4, "expected": None},
+        {"table": "gold_ar_open_items", "rows": 4, "expected": None},
+        {"table": "gold_ap_open_items", "rows": 4, "expected": None},
+    ]
     assert read_evidence(evidence, "kql_results.json") == [
         {"title": "events_received", "rows": 1},
         {"title": "lines_by_period", "rows": 0},
@@ -175,6 +193,7 @@ def test_a_failed_pipeline_still_reads_runs_queries_and_deletes(
         "activity runs: failed 2 of 2 not Succeeded: nb_bronze_load, nb_silver_merge"
         in out
     )
+    assert "row counts: ok 13 tables, bronze and silver rows as expected" in out
     assert "kql queries: ok 3 queries ran, rows: 1, 0, 0" in out
     assert fake.deleted
     assert read_evidence(evidence, "job_status.json")["status"] == "Failed"
@@ -203,7 +222,7 @@ def test_a_refused_create_looks_up_the_name_and_finds_nothing(
     assert "create workspace: failed create workspace failed: HTTP 403" in out
     assert "delete workspace: ok no workspace with the name exists" in out
     assert "deploy: not reached" in out
-    assert out[-1] == "result: failed; not coded: row counts through the SQL endpoint"
+    assert out[-1] == "result: failed"
 
 
 def created_then(error: BaseException) -> FakeFabric:
@@ -285,7 +304,7 @@ def test_an_interrupt_during_the_delete_wait_still_writes_everything(
         " exist; delete it in the Fabric portal"
     )
     assert "delete workspace: failed stopped by KeyboardInterrupt" in shown
-    assert shown[-1] == "result: failed; not coded: row counts through the SQL endpoint"
+    assert shown[-1] == "result: failed"
     assert read_evidence(evidence, "steps.json")["steps"][7]["status"] == "failed"
 
 
@@ -411,8 +430,8 @@ def test_a_deploy_that_leaves_out_items_fails_the_run(
     code, out, fake, _ = full_run(files, evidence, fake)
     assert code == 1
     assert (
-        "deploy: failed 8 item(s) missing after deploy: KQLDatabase kdb_events,"
-        " KQLQueryset qs_events, Notebook nb_bronze_load and 5 more"
+        "deploy: failed 9 item(s) missing after deploy: Environment"
+        " env_ledgerfabric, KQLDatabase kdb_events, KQLQueryset qs_events and 6 more"
     ) in out
     assert "upload files: not reached" in out
     assert fake.deleted
@@ -424,6 +443,6 @@ def test_three_missing_items_are_all_named(files: Path, evidence: Path) -> None:
     code, out, _, _ = full_run(files, evidence, fake)
     assert code == 1
     assert (
-        "deploy: failed 3 item(s) missing after deploy: KQLDatabase kdb_events,"
-        " Notebook nb_bronze_load, Notebook nb_gold_build"
+        "deploy: failed 3 item(s) missing after deploy: Environment"
+        " env_ledgerfabric, KQLDatabase kdb_events, Notebook nb_bronze_load"
     ) in out
