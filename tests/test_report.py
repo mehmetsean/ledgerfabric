@@ -137,8 +137,8 @@ def test_page_loads_nothing_from_outside() -> None:
     assert "<script" not in page
 
 
-def readme_status_rows() -> list[tuple[str, str]]:
-    text = (ROOT / "README.md").read_text(encoding="utf-8")
+def page_status_rows() -> list[tuple[str, str]]:
+    text = (ROOT / "docs" / "status.md").read_text(encoding="utf-8")
     section = text.split("## Ran locally and not run\n", 1)[1].split("\n## ", 1)[0]
     found = []
     for line in section.splitlines():
@@ -148,10 +148,12 @@ def readme_status_rows() -> list[tuple[str, str]]:
     return found
 
 
-def test_status_rows_and_readme_list_match_in_both_directions() -> None:
-    readme = readme_status_rows()
-    assert readme == STATUS_ROWS
-    assert len(set(readme)) == len(readme)
+def test_status_rows_and_status_page_match_in_both_directions() -> None:
+    listed = page_status_rows()
+    assert listed == STATUS_ROWS
+    assert len(set(listed)) == len(listed)
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "](docs/status.md)" in readme
 
 
 def test_disclaimer_is_the_same_everywhere() -> None:

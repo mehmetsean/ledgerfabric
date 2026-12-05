@@ -12,14 +12,24 @@
 | Table | One row per | Read from |
 | --- | --- | --- |
 | `dim_account` | account | `gold_trial_balance` |
-| `dim_vendor` | vendor | `gold_ap_open_items` |
-| `dim_customer` | customer | `gold_ar_open_items` |
-| `dim_date` | invoice date or due date | `gold_ap_open_items`, `gold_ar_open_items` |
-| `fct_gl_line` | period and account | `gold_trial_balance` |
+| `dim_vendor` | vendor that had an open invoice at some load | `gold_ap_open_items` |
+| `dim_customer` | customer that had an open invoice at some load | `gold_ar_open_items` |
+| `dim_date` | invoice date or due date of an invoice that was open at some load | `gold_ap_open_items`, `gold_ar_open_items` |
+| `fct_gl_line` | period and account (trial balance) | `gold_trial_balance` |
 | `fct_ap_open` | open vendor invoice | `gold_ap_open_items` |
 | `fct_ar_open` | open customer invoice | `gold_ar_open_items` |
 
 Every column is `NOT NULL`, money is `BIGINT` cents, and no table has an `IDENTITY` column or a constraint. Keys are business keys, see [adr/0005-warehouse-business-keys.md](adr/0005-warehouse-business-keys.md).
+
+## Grain notes
+
+- `dim_vendor`, `dim_customer` and `dim_date` are built from the open item gold tables only. Each load adds the keys that have an open invoice in gold at that load. The dimension `MERGE` has no `WHEN NOT MATCHED BY SOURCE` clause and no other statement deletes from a dimension, so a key stays after its invoices are paid.
+- `first_invoice_date` and `last_invoice_date` are the dates of the open invoices at the last load where the key had any. They are not dates of all invoices, and they can be out of date for a key whose invoices are all paid.
+- `dim_date` is not a calendar: it holds the invoice and due dates of invoices that were open at some load.
+- `fct_gl_line` holds trial balance rows from `gold_trial_balance`: one row per period and account with the debit, credit and balance sums. It holds no journal lines, although the name says line.
+- `dim_account` is built from `gold_trial_balance`, so it holds only accounts with postings.
+
+Check: the twin SELECT files in `warehouse_twin/` show the source tables, and `tests/test_docs.py::test_the_warehouse_grain_notes_follow_the_twin_selects` fails if a dimension twin reads another table. `tests/test_warehouse.py::test_the_procedure_deletes_no_dimension_row` fails if the procedure gets a `NOT MATCHED BY SOURCE` clause or a delete on a dimension.
 
 ## Load procedure
 
@@ -90,8 +100,8 @@ Check: `tests/tsql/` has one file per rule and one clean file. `tests/test_tsql.
 - The gold rows are inserted into DuckDB one by one, with no row cap. Speed is not measured.
 - The twin holds the SELECT statements only. The `MERGE`, `DELETE` and `INSERT` logic around them is not run anywhere.
 - The twin does not enforce `NOT NULL` or key rules. A NULL date in gold gives a NULL row in the `dim_date` twin and a duplicate invoice stays duplicated (`tests/test_warehouse.py::test_twin_on_hand_built_rows_gives_hand_derived_tables`). On the fixture the twin output has no NULL (`tests/test_warehouse.py::test_twin_output_of_the_fixture_has_no_null`).
-- The real procedure has `NOT NULL` columns, so a NULL `due_date` in gold would make it fail on the `dim_date` and `fct_ap_open` inserts. The twin does not show this.
-- T-SQL and DuckDB differ in two ways that the twin does not hide. `7 / 2` is 3 in T-SQL (integer division) and 3.5 in DuckDB, and `LEN('ab  ')` ignores trailing spaces in T-SQL (2) and counts them in DuckDB (4). The shipped twin SELECTs use no slash (`tests/test_tsql.py::test_the_shipped_twin_selects_use_no_slash`). The T-SQL values are documented behavior and are not run here. The DuckDB values are pinned in `tests/test_tsql.py::test_to_duckdb_divides_integers_like_duckdb_not_like_t_sql`.
+- The real procedure has `NOT NULL` columns. What it does with a NULL `due_date` in gold is not run here or on Fabric, and the twin does not show it.
+- T-SQL and DuckDB differ in two ways that the twin does not hide. `7 / 2` is 3 in T-SQL (integer division) and 3.5 in DuckDB, and `LEN('ab  ')` ignores trailing spaces in T-SQL (2) and counts them in DuckDB (4). The shipped twin SELECTs use no slash (`tests/test_tsql.py::test_the_shipped_twin_selects_use_no_slash`). The T-SQL values are not run here. The DuckDB values are pinned in `tests/test_tsql.py::test_to_duckdb_divides_integers_like_duckdb_not_like_t_sql`.
 - The twin drops the schema name from tables. A twin file that uses one table name with two schemas is refused.
 - `MERGE` and `BEGIN TRANSACTION` in the procedure were not checked against the Fabric surface area page by a test. Only the rules in the lint table below are.
 - Gold columns of type string, bigint, date and int are copied. Another type stops the twin with an error that names the column.
