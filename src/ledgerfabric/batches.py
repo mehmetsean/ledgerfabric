@@ -3,7 +3,7 @@ import json
 import random
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +25,11 @@ KEYS = {
 }
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 BATCH_ID = re.compile(r"batch_([0-9]{1,9})(?:_[0-9]{4}-[0-9]{2})?")
+TRIGGER = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})"
+    r"(?::([0-9]{2})(?:\.[0-9]{1,9})?)?(Z|([+-])([0-9]{2}):([0-9]{2}))"
+)
+TRIGGER_FORM = "YYYY-MM-DDTHH:MM with seconds optional and Z or an offset"
 REQUIRED = {"journal_lines": ["memo"]}
 AMEND_SUFFIX = " (amended)"
 
@@ -93,20 +98,39 @@ def pick_batch(batch_id: str, trigger_time: str = "") -> tuple[str, int]:
                 " with an optional _YYYY-MM"
             )
         return batch_id, int(found.group(1))
-    day = trigger_time[:10]
-    try:
-        valid = DATE.fullmatch(day) is not None and trigger_time[10:11] == "T"
-        if valid:
-            date.fromisoformat(day)
-    except ValueError:
-        valid = False
-    if not valid:
+    day = utc_day(trigger_time)
+    if day is None:
         raise BatchError(
             f"no batch_id and the trigger time {clean(trigger_time, 80)}"
-            " does not start with YYYY-MM-DDT"
+            f" is not {TRIGGER_FORM}"
         )
-    digits = day.replace("-", "")
+    digits = f"{day.year:04d}{day.month:02d}{day.day:02d}"
     return f"batch_{digits}", int(digits)
+
+
+def utc_day(text: str) -> date | None:
+    found = TRIGGER.fullmatch(text) if len(text) <= 80 else None
+    if found is None:
+        return None
+    year, month, day, hour, minute, second = found.groups()[:6]
+    sign, hours, minutes = found.group(8), found.group(9), found.group(10)
+    try:
+        zone = UTC
+        if sign is not None:
+            shift = timedelta(hours=int(hours), minutes=int(minutes))
+            zone = timezone(-shift if sign == "-" else shift)
+        moment = datetime(
+            int(year),
+            int(month),
+            int(day),
+            int(hour),
+            int(minute),
+            int(second or 0),
+            tzinfo=zone,
+        )
+        return moment.astimezone(UTC).date()
+    except (ValueError, OverflowError):
+        return None
 
 
 def split_batches(

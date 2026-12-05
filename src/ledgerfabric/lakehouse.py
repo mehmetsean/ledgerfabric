@@ -44,6 +44,10 @@ class BadValueError(Exception):
     pass
 
 
+class BatchOrderError(Exception):
+    pass
+
+
 @dataclass(frozen=True)
 class TableSpec:
     key: str
@@ -131,6 +135,23 @@ def csv_frame(spark: SparkSession, source: str) -> DataFrame:
     reader = reader.option("quote", '"').option("escape", '"')
     reader = reader.option("multiLine", True).option("mode", "FAILFAST")
     return reader.csv(source)
+
+
+def refuse_older(
+    spark: SparkSession, paths: list[str], batch_id: str, sequence: int
+) -> None:
+    newest: int | None = None
+    for path in paths:
+        if DeltaTable.isDeltaTable(spark, path):
+            frame = spark.read.format("delta").load(path)
+            top = frame.agg(F.max(BATCH_SEQ)).collect()[0][0]
+            if top is not None and (newest is None or top > newest):
+                newest = top
+    if newest is not None and sequence < newest:
+        raise BatchOrderError(
+            f"batch {clean(batch_id, 80)} has sequence {sequence}, below the"
+            f" newest loaded sequence {newest}; load batches in order"
+        )
 
 
 def write_bronze(frame: DataFrame, path: str, batch_id: str) -> None:

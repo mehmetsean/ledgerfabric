@@ -42,12 +42,18 @@ from pathlib import Path
 from pyspark.sql import functions as F
 
 from ledgerfabric.batches import pick_batch
-from ledgerfabric.lakehouse import load_spec, read_batch_file, write_bronze
+from ledgerfabric.lakehouse import (
+    load_spec,
+    read_batch_file,
+    refuse_older,
+    write_bronze,
+)
 from ledgerfabric.session import refuse_skipping
 
 refuse_skipping(spark)
 names = ["journal_lines", "ar_invoices", "ar_receipts", "ap_invoices", "ap_payments"]
 batch_id, sequence = pick_batch(batch_id, trigger_time)
+refuse_older(spark, [f"Tables/bronze_{n}" for n in names], batch_id, sequence)
 specs = load_spec(Path(schema_path))
 frames = {}
 for name in names:

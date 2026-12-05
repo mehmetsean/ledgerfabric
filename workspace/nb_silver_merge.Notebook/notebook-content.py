@@ -40,10 +40,11 @@ schema_path = "/lakehouse/default/Files/schema/tables.json"
 from pathlib import Path
 
 from ledgerfabric.batches import pick_batch
-from ledgerfabric.lakehouse import load_spec, merge_silver
+from ledgerfabric.lakehouse import load_spec, merge_silver, refuse_older
 
 specs = load_spec(Path(schema_path))
 batch_id, sequence = pick_batch(batch_id, trigger_time)
+refuse_older(spark, [f"Tables/silver_{n}" for n in specs], batch_id, sequence)
 for name, spec in specs.items():
     bronze = spark.read.format("delta").load(f"Tables/bronze_{name}")
     batch = bronze.filter(bronze["_batch_id"] == batch_id)
