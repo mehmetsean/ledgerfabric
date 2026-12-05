@@ -179,6 +179,15 @@ def reply(
     return Reply(status, headers or {}, data)
 
 
+MAIN_RUNS = (
+    "nb_bronze_load",
+    "nb_silver_merge",
+    "nb_gold_build",
+    "wh_load_ledger",
+    "nb_quality",
+)
+
+
 class FakeFabric:
     def __init__(self) -> None:
         self.requests: list[Request] = []
@@ -186,8 +195,7 @@ class FakeFabric:
         self.deleted = False
         self.statuses = ["InProgress", "Completed"]
         self.runs: object = [
-            {"activityName": "nb_bronze_load", "status": "Succeeded"},
-            {"activityName": "nb_silver_merge", "status": "Succeeded"},
+            {"activityName": name, "status": "Succeeded"} for name in MAIN_RUNS
         ]
         self.rows: list[list[object]] | None = None
         self.items: list[object] = [*SMALL_ITEMS, *OTHER_ITEMS]

@@ -1,6 +1,7 @@
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -10,6 +11,7 @@ from ledgerfabric.proof_steps import (
     MAX_FILE_BYTES,
     MAX_PAGES,
     MAX_TOTAL_BYTES,
+    SHELL_LIMIT,
     activity_runs,
     create_workspace,
     find_workspaces,
@@ -296,7 +298,13 @@ def test_activity_runs_send_the_window_and_read_a_list() -> None:
     ctx, clock = make_context(fake)
     clock.t += 600
     runs = activity_runs(ctx, WS, JOB, START)
-    assert [r["activityName"] for r in runs] == ["nb_bronze_load", "nb_silver_merge"]
+    assert [r["activityName"] for r in runs] == [
+        "nb_bronze_load",
+        "nb_silver_merge",
+        "nb_gold_build",
+        "wh_load_ledger",
+        "nb_quality",
+    ]
     sent = fake.requests[-1]
     assert sent.url == (
         f"{API}/workspaces/{WS}/datapipelines/pipelineruns/{JOB}/queryactivityruns"
@@ -339,15 +347,188 @@ def test_activity_runs_refuse_odd_replies(runs: object, message: str) -> None:
         activity_runs(ctx, WS, JOB, START)
 
 
-def test_the_runs_verdict_needs_runs_and_every_run_succeeded() -> None:
-    ok = {"activityName": "a", "status": "Succeeded"}
-    bad = {"activityName": "b\n", "status": "Failed"}
-    skip = {"activityName": "c", "status": "Skipped"}
-    assert runs_verdict([]) == (False, "no activity runs")
-    assert runs_verdict([ok]) == (True, "1 activity runs Succeeded")
-    assert runs_verdict([ok, bad, skip]) == (
-        False,
-        "2 of 3 not Succeeded: b\\x0a, c",
+def runs_of(**statuses: str) -> list[dict[str, Any]]:
+    return [{"activityName": k, "status": v} for k, v in statuses.items()]
+
+
+ALL_OK = {
+    "nb_bronze_load": "Succeeded",
+    "nb_silver_merge": "Succeeded",
+    "nb_gold_build": "Succeeded",
+    "wh_load_ledger": "Succeeded",
+    "nb_quality": "Succeeded",
+}
+SHELL = {
+    "nb_bronze_load": "Succeeded",
+    "nb_silver_merge": "Succeeded",
+    "nb_gold_build": "Succeeded",
+    "wh_load_ledger": "Failed",
+    "fail_warehouse": "Failed",
+}
+SHELL_TEXT = (
+    "wh_load_ledger failed, cause not checked, see ADR 18; nb_quality did not run;"
+    " nb_bronze_load, nb_silver_merge, nb_gold_build Succeeded"
+)
+SKIPPED_FAILS = {
+    "fail_bronze": "Skipped",
+    "fail_silver": "Skipped",
+    "fail_gold": "Skipped",
+    "fail_quality": "Skipped",
+}
+
+
+def test_the_runs_verdict_needs_runs() -> None:
+    assert runs_verdict([]) == ("failed", "no activity runs")
+
+
+def test_all_five_main_activities_succeeded_pass() -> None:
+    assert runs_verdict(runs_of(**ALL_OK)) == (
+        "ok",
+        "5 activity runs, the five main activities Succeeded",
+    )
+
+
+def test_fail_activities_reported_as_skipped_still_pass() -> None:
+    runs = runs_of(**ALL_OK, **SKIPPED_FAILS, fail_warehouse="Skipped")
+    assert runs_verdict(runs) == (
+        "ok",
+        "10 activity runs, the five main activities Succeeded",
+    )
+
+
+@pytest.mark.parametrize("fail_status", ["Succeeded", "Failed", "Skipped", None])
+@pytest.mark.parametrize("quality", ["Skipped", None])
+def test_a_warehouse_shell_failure_is_the_known_limit(
+    fail_status: str | None, quality: str | None
+) -> None:
+    statuses = dict(SHELL)
+    if fail_status is None:
+        del statuses["fail_warehouse"]
+    else:
+        statuses["fail_warehouse"] = fail_status
+    if quality is not None:
+        statuses["nb_quality"] = quality
+    assert runs_verdict(runs_of(**statuses, **SKIPPED_FAILS)) == (
+        "known limit",
+        SHELL_TEXT,
+    )
+
+
+def test_the_shell_text_names_the_adr_and_the_version() -> None:
+    assert SHELL_LIMIT == (
+        "wh_load_ledger failed and its cause is not checked; fabric-cicd 1.4.0"
+        " publishes a Warehouse as a shell only, see ADR 18 and the error in"
+        " activity_runs.json"
+    )
+
+
+@pytest.mark.parametrize("base", [ALL_OK, SHELL], ids=["all_ok", "shell"])
+@pytest.mark.parametrize("name", ["nb_bronze_load", "nb_silver_merge", "nb_gold_build"])
+def test_a_missing_lakehouse_notebook_fails(base: dict[str, str], name: str) -> None:
+    statuses = {k: v for k, v in base.items() if k != name}
+    assert runs_verdict(runs_of(**statuses)) == ("failed", f"missing: {name}")
+
+
+@pytest.mark.parametrize("base", [ALL_OK, SHELL], ids=["all_ok", "shell"])
+@pytest.mark.parametrize("name", ["nb_bronze_load", "nb_silver_merge", "nb_gold_build"])
+def test_a_failed_lakehouse_notebook_fails(base: dict[str, str], name: str) -> None:
+    statuses = {**base, name: "Failed"}
+    total = len(statuses)
+    assert runs_verdict(runs_of(**statuses)) == (
+        "failed",
+        f"1 of {total} activities not as expected: {name}",
+    )
+
+
+def test_a_failed_silver_merge_that_stops_the_run_fails() -> None:
+    runs = runs_of(
+        nb_bronze_load="Succeeded", nb_silver_merge="Failed", fail_silver="Failed"
+    )
+    assert runs_verdict(runs) == (
+        "failed",
+        "2 of 3 activities not as expected: nb_silver_merge, fail_silver;"
+        " missing: nb_gold_build, wh_load_ledger",
+    )
+
+
+@pytest.mark.parametrize("base", [ALL_OK, SHELL], ids=["all_ok", "shell"])
+@pytest.mark.parametrize("status", ["Failed", "Cancelled", "Skipped"])
+def test_an_unknown_extra_failure_fails(base: dict[str, str], status: str) -> None:
+    runs = runs_of(**base, **{"extra\n": status})
+    total = len(base) + 1
+    assert runs_verdict(runs) == (
+        "failed",
+        f"1 of {total} activities not as expected: extra\\x0a",
+    )
+
+
+def test_an_unknown_extra_success_passes() -> None:
+    runs = runs_of(**ALL_OK, extra="Succeeded")
+    assert runs_verdict(runs)[0] == "ok"
+
+
+@pytest.mark.parametrize("name", [*SKIPPED_FAILS, "fail_warehouse"])
+def test_a_fail_activity_that_ran_outside_the_shell_path_fails(name: str) -> None:
+    runs = runs_of(**ALL_OK, **{name: "Failed"})
+    assert runs_verdict(runs) == (
+        "failed",
+        f"1 of 6 activities not as expected: {name}",
+    )
+
+
+@pytest.mark.parametrize("name", list(SKIPPED_FAILS))
+def test_another_fail_activity_in_the_shell_path_fails(name: str) -> None:
+    runs = runs_of(**SHELL, **{name: "Failed"})
+    assert runs_verdict(runs) == (
+        "failed",
+        f"1 of 6 activities not as expected: {name}",
+    )
+
+
+def test_quality_that_ran_after_a_failed_warehouse_fails() -> None:
+    runs = runs_of(**SHELL, nb_quality="Succeeded")
+    assert runs_verdict(runs) == (
+        "failed",
+        "1 of 6 activities not as expected: nb_quality",
+    )
+
+
+@pytest.mark.parametrize(
+    ("statuses", "message"),
+    [
+        (
+            {k: v for k, v in ALL_OK.items() if k != "wh_load_ledger"},
+            "missing: wh_load_ledger",
+        ),
+        (
+            {k: v for k, v in ALL_OK.items() if k != "nb_quality"},
+            "missing: nb_quality",
+        ),
+        (
+            {**ALL_OK, "wh_load_ledger": "Skipped"},
+            "1 of 5 activities not as expected: wh_load_ledger",
+        ),
+    ],
+)
+def test_a_missing_or_odd_warehouse_or_quality_step_fails(
+    statuses: dict[str, str], message: str
+) -> None:
+    assert runs_verdict(runs_of(**statuses)) == ("failed", message)
+
+
+def test_a_warehouse_that_failed_once_and_then_succeeded_fails() -> None:
+    runs = [*runs_of(**ALL_OK), {"activityName": "wh_load_ledger", "status": "Failed"}]
+    assert runs_verdict(runs) == (
+        "failed",
+        "1 of 5 activities not as expected: wh_load_ledger",
+    )
+
+
+def test_a_lakehouse_notebook_listed_twice_needs_both_succeeded() -> None:
+    runs = [*runs_of(**SHELL), {"activityName": "nb_gold_build", "status": "Failed"}]
+    assert runs_verdict(runs) == (
+        "failed",
+        "1 of 5 activities not as expected: nb_gold_build",
     )
 
 

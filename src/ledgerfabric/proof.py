@@ -41,9 +41,12 @@ from ledgerfabric.proof_http import (
 from ledgerfabric.proof_steps import (
     DATABASE,
     JOB_DEADLINE,
+    LIMIT,
     MAX_FILE_BYTES,
     MAX_TOTAL_BYTES,
     PREFIX,
+    SHELL_LIMIT,
+    SHELL_SHORT,
     activity_runs,
     check_proof_name,
     create_workspace,
@@ -96,6 +99,8 @@ STEPS = (
     "delete workspace",
     "write evidence",
 )
+UNVERIFIED = "unverified: known limit"
+EXIT_CODES = {"passed": 0, "failed": 1, UNVERIFIED: 3}
 COUNTS = "row counts from the Delta logs of the lakehouse tables through OneLake"
 NOTICE = (
     "Synthetic data. All rights reserved by Mehmet Tuzunkan. You may view this "
@@ -278,8 +283,13 @@ class Run:
     def mark(self, step: str, status: str, detail: str) -> None:
         self.steps[step] = Step(step, status, detail)
 
-    def passed(self) -> bool:
-        return all(s.status == "ok" for s in self.steps.values())
+    def result(self, names: tuple[str, ...] = STEPS) -> str:
+        found = {self.steps[name].status for name in names}
+        if found == {"ok"}:
+            return "passed"
+        if found == {"ok", LIMIT}:
+            return UNVERIFIED
+        return "failed"
 
 
 @dataclass
@@ -326,8 +336,10 @@ def run_steps(ctx: Context, run: Run, setup: Setup, api: Api) -> None:
         run.mark(current, "ok" if status == "Completed" else "failed", status)
         current = "activity runs"
         run.runs = activity_runs(ctx, run.space, job, run.started)
-        good, detail = runs_verdict(run.runs)
-        run.mark(current, "ok" if good else "failed", detail)
+        verdict, detail = runs_verdict(run.runs)
+        run.mark(current, verdict, detail)
+        if verdict == LIMIT and status == "Failed":
+            run.mark("run pipeline", LIMIT, f"{status}, {SHELL_SHORT}")
         current = "row counts"
         try:
             run.counts = row_counts(ctx, run.space, lakehouse, setup.expected)
@@ -405,7 +417,9 @@ def finish(ctx: Context, run: Run, setup: Setup) -> None:
         run.mark("write evidence", "failed", str(error))
     for step in run.steps.values():
         say(ctx.out, f"{step.name}: {step.status} {clean(step.detail, 200)}".rstrip())
-    say(ctx.out, f"result: {'passed' if run.passed() else 'failed'}")
+    if run.result() == UNVERIFIED:
+        say(ctx.out, f"known limit: {SHELL_LIMIT}")
+    say(ctx.out, f"result: {run.result()}")
     if stopped is not None:
         raise stopped
 
@@ -414,8 +428,9 @@ def as_json(value: object) -> str:
     return json.dumps({"notice": NOTICE, "data": value}, indent=2) + "\n"
 
 
-def error_code_of(value: object) -> object:
-    return value.get("errorCode") if isinstance(value, dict) else None
+def error_text(value: object, key: str, limit: int) -> str | None:
+    found = value.get(key) if isinstance(value, dict) else None
+    return clean(found, limit) if isinstance(found, str) else None
 
 
 def job_record(job: dict[str, Any] | None) -> object:
@@ -423,7 +438,7 @@ def job_record(job: dict[str, Any] | None) -> object:
         return None
     keys = ("id", "status", "startTimeUtc", "endTimeUtc")
     kept = {key: job.get(key) for key in keys}
-    kept["errorCode"] = error_code_of(job.get("failureReason"))
+    kept["errorCode"] = error_text(job.get("failureReason"), "errorCode", 80)
     return kept
 
 
@@ -434,7 +449,8 @@ def runs_record(runs: list[dict[str, Any]] | None) -> object:
         {
             "activityName": run["activityName"],
             "status": run["status"],
-            "errorCode": error_code_of(run.get("error")),
+            "errorCode": error_text(run.get("error"), "errorCode", 80),
+            "errorMessage": error_text(run.get("error"), "message", 300),
         }
         for run in runs
     ]
@@ -442,10 +458,19 @@ def runs_record(runs: list[dict[str, Any]] | None) -> object:
 
 def evidence_files(run: Run) -> dict[str, str]:
     steps = [vars(step) for step in run.steps.values() if step.name in STEPS[:-1]]
+    result = run.result(STEPS[:-1])
+    limit = SHELL_LIMIT if result == UNVERIFIED else None
     lines = [NOTICE, "Screenshots to take by hand during the run:"]
     lines += [f"[ ] {item}" for item in SCREENSHOTS]
     return {
-        "steps.json": as_json({"workspace": run.name, "steps": steps}),
+        "steps.json": as_json(
+            {
+                "workspace": run.name,
+                "result": result,
+                "known_limit": limit,
+                "steps": steps,
+            }
+        ),
         "job_status.json": as_json(job_record(run.job)),
         "activity_runs.json": as_json(runs_record(run.runs)),
         "row_counts.json": as_json(run.counts),
@@ -475,7 +500,10 @@ def plan_lines(root: Path, environment: str) -> list[str]:
         " (needs schema/tables.json and one folder batches/<batch_id>/)",
         f"4 run pipeline {PIPELINE} (jobType Pipeline) with batch_id set to"
         f" <batch_id>, poll for up to {int(JOB_DEADLINE // 60)} minutes, read the"
-        " activity runs",
+        " activity runs; wh_load_ledger is expected to fail because fabric-cicd"
+        " 1.4.0 publishes the Warehouse as a shell only (ADR 18), so the best"
+        " expected result is unverified: known limit, exit code 3; the cause of"
+        " that failure is not checked",
         f"5 {COUNTS}: bronze and silver against batches/<batch_id>/,"
         " gold tables must exist",
         f"6 run the {len(queries)} queries of {QUERYSET} on {DATABASE} and expect"
@@ -599,7 +627,7 @@ def execute(args: argparse.Namespace, hooks: Hooks) -> int:
         run_steps(ctx, run, setup, api)
     finally:
         finish(ctx, run, setup)
-    return 0 if run.passed() else 1
+    return EXIT_CODES[run.result()]
 
 
 def main(argv: list[str] | None = None, hooks: Hooks | None = None) -> int:

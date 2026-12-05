@@ -106,7 +106,7 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
         "deploy: ok 13 items found",
         "upload files: ok 6 files",
         "run pipeline: ok Completed",
-        "activity runs: ok 2 activity runs Succeeded",
+        "activity runs: ok 5 activity runs, the five main activities Succeeded",
         "row counts: ok 13 tables, bronze and silver rows as expected",
         "kql queries: ok 3 queries ran, rows: 1, 0, 0",
         "delete workspace: ok gone: GET answers 404",
@@ -123,6 +123,8 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
     ]
     steps = read_evidence(evidence, "steps.json")
     assert steps["workspace"] == NAME
+    assert steps["result"] == "passed"
+    assert steps["known_limit"] is None
     assert [s["status"] for s in steps["steps"]] == [
         "ok",
         "ok",
@@ -141,8 +143,19 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
         "errorCode": None,
     }
     assert read_evidence(evidence, "activity_runs.json") == [
-        {"activityName": "nb_bronze_load", "status": "Succeeded", "errorCode": None},
-        {"activityName": "nb_silver_merge", "status": "Succeeded", "errorCode": None},
+        {
+            "activityName": name,
+            "status": "Succeeded",
+            "errorCode": None,
+            "errorMessage": None,
+        }
+        for name in [
+            "nb_bronze_load",
+            "nb_silver_merge",
+            "nb_gold_build",
+            "wh_load_ledger",
+            "nb_quality",
+        ]
     ]
     assert read_evidence(evidence, "row_counts.json") == [
         {"table": "bronze_journal_lines", "rows": 3, "expected": 3},
@@ -190,13 +203,131 @@ def test_a_failed_pipeline_still_reads_runs_queries_and_deletes(
     assert code == 1
     assert "run pipeline: failed Failed" in out
     assert (
-        "activity runs: failed 2 of 2 not Succeeded: nb_bronze_load, nb_silver_merge"
-        in out
-    )
+        "activity runs: failed 2 of 2 activities not as expected: nb_bronze_load,"
+        " nb_silver_merge; missing: nb_gold_build, wh_load_ledger"
+    ) in out
     assert "row counts: ok 13 tables, bronze and silver rows as expected" in out
     assert "kql queries: ok 3 queries ran, rows: 1, 0, 0" in out
     assert fake.deleted
     assert read_evidence(evidence, "job_status.json")["status"] == "Failed"
+
+
+SHELL_RUNS = [
+    {"activityName": "nb_bronze_load", "status": "Succeeded"},
+    {"activityName": "nb_silver_merge", "status": "Succeeded"},
+    {"activityName": "nb_gold_build", "status": "Succeeded"},
+    {"activityName": "wh_load_ledger", "status": "Failed"},
+    {"activityName": "fail_warehouse", "status": "Failed"},
+]
+LIMIT = (
+    "wh_load_ledger failed and its cause is not checked; fabric-cicd 1.4.0"
+    " publishes a Warehouse as a shell only, see ADR 18 and the error in"
+    " activity_runs.json"
+)
+
+
+def test_a_warehouse_shell_failure_ends_unverified_with_the_known_limit(
+    files: Path, evidence: Path
+) -> None:
+    fake = FakeFabric()
+    fake.statuses = ["Failed"]
+    fake.runs = SHELL_RUNS
+    code, out, fake, _ = full_run(files, evidence, fake)
+    assert code == 3
+    assert (
+        "run pipeline: known limit Failed, wh_load_ledger failed, cause not"
+        " checked, see ADR 18"
+    ) in out
+    assert (
+        "activity runs: known limit wh_load_ledger failed, cause not checked, see"
+        " ADR 18; nb_quality did not run; nb_bronze_load, nb_silver_merge,"
+        " nb_gold_build Succeeded"
+    ) in out
+    assert out[-2:] == [f"known limit: {LIMIT}", "result: unverified: known limit"]
+    assert fake.deleted
+    steps = read_evidence(evidence, "steps.json")
+    assert steps["result"] == "unverified: known limit"
+    assert steps["known_limit"] == LIMIT
+    assert [s["status"] for s in steps["steps"]][3:5] == ["known limit", "known limit"]
+
+
+def test_the_warehouse_error_is_kept_cleaned_in_the_evidence(
+    files: Path, evidence: Path
+) -> None:
+    fake = FakeFabric()
+    fake.statuses = ["Failed"]
+    long = "x" * 400
+    fake.runs = [
+        *SHELL_RUNS[:3],
+        {
+            "activityName": "wh_load_ledger",
+            "status": "Failed",
+            "error": {"errorCode": "2402\n", "message": "Invalid object\x1bname"},
+        },
+        {
+            "activityName": "fail_warehouse",
+            "status": "Failed",
+            "error": {"errorCode": 7, "message": long},
+        },
+        {"activityName": "fail_gold", "status": "Skipped", "error": "odd"},
+    ]
+    code, out, _, _ = full_run(files, evidence, fake)
+    assert code == 3
+    assert out[-1] == "result: unverified: known limit"
+    kept = read_evidence(evidence, "activity_runs.json")
+    assert kept[3] == {
+        "activityName": "wh_load_ledger",
+        "status": "Failed",
+        "errorCode": "2402\\x0a",
+        "errorMessage": "Invalid object\\x1bname",
+    }
+    assert kept[4]["errorCode"] is None
+    assert kept[4]["errorMessage"] == "x" * 300 + "..."
+    assert (kept[5]["errorCode"], kept[5]["errorMessage"]) == (None, None)
+
+
+def test_a_shell_failure_with_a_failed_later_step_still_fails(
+    files: Path, evidence: Path
+) -> None:
+    fake = FakeFabric()
+    fake.statuses = ["Failed"]
+    fake.runs = SHELL_RUNS
+    fake.rows = [[0]]
+    code, out, _, _ = full_run(files, evidence, fake)
+    assert code == 1
+    assert out[-1] == "result: failed"
+    assert f"known limit: {LIMIT}" not in out
+    steps = read_evidence(evidence, "steps.json")
+    assert (steps["result"], steps["known_limit"]) == ("failed", None)
+
+
+def test_a_failed_job_with_all_activities_succeeded_fails(
+    files: Path, evidence: Path
+) -> None:
+    fake = FakeFabric()
+    fake.statuses = ["Failed"]
+    code, out, _, _ = full_run(files, evidence, fake)
+    assert code == 1
+    assert "run pipeline: failed Failed" in out
+    assert out[-1] == "result: failed"
+
+
+def test_a_completed_job_with_the_shell_failure_keeps_the_job_step_ok(
+    files: Path, evidence: Path
+) -> None:
+    fake = FakeFabric()
+    fake.runs = SHELL_RUNS
+    code, out, _, _ = full_run(files, evidence, fake)
+    assert code == 3
+    assert "run pipeline: ok Completed" in out
+    assert any(line.startswith("activity runs: known limit wh_load") for line in out)
+    assert out[-2:] == [f"known limit: {LIMIT}", "result: unverified: known limit"]
+    steps = read_evidence(evidence, "steps.json")
+    assert [s["status"] for s in steps["steps"]][3:5] == ["ok", "known limit"]
+    assert (steps["result"], steps["known_limit"]) == (
+        "unverified: known limit",
+        LIMIT,
+    )
 
 
 def test_no_activity_runs_fail_the_run(files: Path, evidence: Path) -> None:

@@ -520,5 +520,7 @@ def test_the_warehouse_grain_notes_follow_the_twin_selects() -> None:
 
 def test_the_changelog_top_heading_is_the_package_version() -> None:
     headings = re.findall(r"^## (.+)$", read("CHANGELOG.md"), re.MULTILINE)
-    assert headings
-    assert headings[0] == __version__
+    released = [h for h in headings if h != "Unreleased"]
+    assert released
+    assert released[0] == __version__
+    assert headings[: len(headings) - len(released)] in ([], ["Unreleased"])

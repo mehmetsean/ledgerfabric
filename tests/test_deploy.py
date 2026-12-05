@@ -22,6 +22,7 @@ from ledgerfabric.deploy import (
     check_parameters,
     check_schedule,
     checked_plan,
+    item_folders,
     load_file,
     main,
     parse_json,
@@ -550,7 +551,7 @@ def test_plan_lines_for_both_environments_match_hand_derived_text() -> None:
             "publish Eventhouse eh_ledger",
             "publish Environment env_ledgerfabric",
             "publish KQLDatabase kdb_events",
-            "publish Lakehouse ledger",
+            "publish Lakehouse ledger (shell only)",
             "publish Notebook nb_bronze_load",
             "publish Notebook nb_gold_build",
             "publish Notebook nb_maintenance",
@@ -559,12 +560,26 @@ def test_plan_lines_for_both_environments_match_hand_derived_text() -> None:
             "publish Notebook nb_stream_events",
             "publish DataPipeline pl_ledger_daily",
             "publish KQLQueryset qs_events",
-            "publish Warehouse wh_ledger",
+            "publish Warehouse wh_ledger (shell only, no DDL)",
             f"replace in {PIPE}: 5 hit(s) of {ZERO} with $workspace.$id",
             f"set in {PIPE}: {KEY} from DEV to {env}",
+            "bindings: fabric-cicd replaces the notebook lakehouse and"
+            " environment ids itself, so no replace line shows them",
             "unpublish orphans: needs a live workspace, not run",
             "not run: nothing is sent to Fabric",
         ]
+
+
+def test_the_plan_marks_every_shipped_kind_fabric_cicd_publishes_as_a_shell() -> None:
+    from fabric_cicd import constants
+
+    shipped = {folder.suffix.removeprefix(".") for folder in item_folders(WORKSPACE)}
+    assert shipped & set(constants.SHELL_ONLY_PUBLISH) == {"Lakehouse", "Warehouse"}
+    assert deploy.SHELL_ONLY == {
+        "Lakehouse": " (shell only)",
+        "Warehouse": " (shell only, no DDL)",
+    }
+    assert "Notebook" not in constants.SHELL_ONLY_PUBLISH
 
 
 def test_plan_counts_hits_in_the_files(root: Path) -> None:
@@ -576,8 +591,8 @@ def test_plan_counts_hits_in_the_files(root: Path) -> None:
 def test_plan_uses_the_value_of_the_chosen_environment(root: Path) -> None:
     data = good()
     data["key_value_replace"][0]["replace_value"]["PROD"] = "LIVE"
-    assert checked_plan(root, data, "PROD")[-3].endswith("from DEV to LIVE")
-    assert checked_plan(root, data, "PPE")[-3].endswith("from DEV to PPE")
+    assert checked_plan(root, data, "PROD")[-4].endswith("from DEV to LIVE")
+    assert checked_plan(root, data, "PPE")[-4].endswith("from DEV to PPE")
 
 
 def test_plan_ignores_non_item_folders_and_files(root: Path) -> None:
@@ -586,6 +601,81 @@ def test_plan_ignores_non_item_folders_and_files(root: Path) -> None:
     (root / "folder.Report").mkdir()
     (root / "plain").mkdir()
     assert checked_plan(root, good(), "PPE") == before
+
+
+def bindings_lines(root: Path) -> list[str]:
+    plan = checked_plan(root, good(), "PPE")
+    return [line for line in plan if line.startswith("bindings:")]
+
+
+def set_meta(folder: Path, deps: object) -> None:
+    meta = json.dumps({"dependencies": deps}, indent=2).splitlines()
+    head = "\n".join(
+        ["# METADATA ********************", ""] + [f"# META {line}" for line in meta]
+    )
+    (folder / "notebook-content.py").write_text(head + "\n", encoding="utf-8")
+
+
+def notebooks(root: Path) -> list[Path]:
+    return sorted(root.glob("*.Notebook"))
+
+
+def test_plan_names_both_bindings_for_the_shipped_notebooks() -> None:
+    assert bindings_lines(WORKSPACE) == [
+        "bindings: fabric-cicd replaces the notebook lakehouse and"
+        " environment ids itself, so no replace line shows them"
+    ]
+
+
+def test_plan_has_no_bindings_line_without_notebooks(root: Path) -> None:
+    for folder in notebooks(root):
+        shutil.rmtree(folder)
+    plan = checked_plan(root, good(), "PPE")
+    assert not any(line.startswith("bindings") for line in plan)
+    assert plan[-2:] == [
+        "unpublish orphans: needs a live workspace, not run",
+        "not run: nothing is sent to Fabric",
+    ]
+
+
+def test_plan_has_no_bindings_line_for_notebooks_without_bindings(
+    root: Path,
+) -> None:
+    for folder in notebooks(root):
+        set_meta(folder, {})
+    assert bindings_lines(root) == []
+    assert [p.rule for p in check_workspace(root)].count("lakehouse_binding") == 6
+
+
+def test_plan_names_only_the_bindings_the_notebooks_hold(root: Path) -> None:
+    lake = {"default_lakehouse": GUID_TEXT}
+    env = {"environmentId": GUID_TEXT}
+    for folder in notebooks(root):
+        set_meta(folder, {"lakehouse": lake, "environment": "x"})
+    assert bindings_lines(root) == [
+        "bindings: fabric-cicd replaces the notebook lakehouse ids itself,"
+        " so no replace line shows them"
+    ]
+    for folder in notebooks(root):
+        set_meta(folder, {"lakehouse": {"default_lakehouse": ""}, "environment": env})
+    assert bindings_lines(root) == [
+        "bindings: fabric-cicd replaces the notebook environment ids itself,"
+        " so no replace line shows them"
+    ]
+
+
+def test_plan_skips_notebook_sources_it_cannot_read(root: Path) -> None:
+    first, second, third, *rest = notebooks(root)
+    (first / "notebook-content.py").unlink()
+    (first / "notebook-content.sql").write_text("SELECT 1\n", encoding="utf-8")
+    (second / "notebook-content.py").unlink()
+    (second / "notebook-content.py").mkdir()
+    (third / "notebook-content.py").write_text(
+        "# METADATA\n# META [\n", encoding="utf-8"
+    )
+    for folder in rest:
+        set_meta(folder, [])
+    assert bindings_lines(root) == []
 
 
 def test_plan_refuses_bad_input(root: Path) -> None:

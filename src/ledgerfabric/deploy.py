@@ -13,8 +13,11 @@ import yaml
 from ledgerfabric.items import (
     GUID,
     ITEM_TYPES,
+    NOTEBOOK_SOURCE,
+    Entry,
     Problem,
     check_workspace,
+    first_meta,
     list_dir,
     look,
     no_duplicates,
@@ -32,6 +35,8 @@ SECTIONS: dict[str, tuple[str, set[str]]] = {
         {"find_key", "replace_value", "item_type", "item_name"},
     ),
 }
+SHELL_ONLY = {"Lakehouse": " (shell only)", "Warehouse": " (shell only, no DDL)"}
+BINDING_KEYS = (("lakehouse", "default_lakehouse"), ("environment", "environmentId"))
 REQUIRED = ("replace_value", "item_type", "item_name")
 ZERO_GUID = "00000000-0000-0000-0000-000000000000"
 HEX_ID = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", re.IGNORECASE)
@@ -405,11 +410,37 @@ def count_hits(folder: Path, find: str) -> int:
     return sum(text.count(find) for _, text in item_texts(folder))
 
 
+def notebook_bindings(root: Path) -> list[str]:
+    found = set()
+    for folder in item_folders(root):
+        if folder.suffix != ".Notebook":
+            continue
+        path = exact_child(folder, NOTEBOOK_SOURCE)
+        info = look(path) if path is not None else None
+        if path is None or info is None or kind_of(path) != "file":
+            continue
+        meta = first_meta(Entry(path.name, path, info.st_size))
+        deps = meta.get("dependencies") if isinstance(meta, dict) else None
+        for word, key in BINDING_KEYS:
+            part = deps.get(word) if isinstance(deps, dict) else None
+            if isinstance(part, dict) and part.get(key):
+                found.add(word)
+    return [word for word, _ in BINDING_KEYS if word in found]
+
+
+def bindings_line(words: list[str]) -> str:
+    return (
+        f"bindings: fabric-cicd replaces the notebook {' and '.join(words)} ids"
+        " itself, so no replace line shows them"
+    )
+
+
 def plan_lines(root: Path, data: dict[str, Any], environment: str) -> list[str]:
     lines = [f"environment {environment}"]
     for folder in item_folders(root):
         name, kind = folder.stem, folder.suffix.removeprefix(".")
-        lines.append(f"publish {kind} {name}")
+        note = SHELL_ONLY.get(kind, "")
+        lines.append(f"publish {kind} {name}{note}")
     for entry in data.get("find_replace", []):
         folder = target_folder(root, entry)
         new = entry["replace_value"][environment]
@@ -426,6 +457,9 @@ def plan_lines(root: Path, data: dict[str, Any], environment: str) -> list[str]:
             f"set in {folder.name}: {entry['find_key']} from {clean(old)}"
             f" to {clean(new)}"
         )
+    words = notebook_bindings(root)
+    if words:
+        lines.append(bindings_line(words))
     lines.append("unpublish orphans: needs a live workspace, not run")
     lines.append("not run: nothing is sent to Fabric")
     return lines

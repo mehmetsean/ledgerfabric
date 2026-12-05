@@ -25,7 +25,7 @@ environment PPE
 publish Eventhouse eh_ledger
 publish Environment env_ledgerfabric
 publish KQLDatabase kdb_events
-publish Lakehouse ledger
+publish Lakehouse ledger (shell only)
 publish Notebook nb_bronze_load
 publish Notebook nb_gold_build
 publish Notebook nb_maintenance
@@ -34,14 +34,19 @@ publish Notebook nb_silver_merge
 publish Notebook nb_stream_events
 publish DataPipeline pl_ledger_daily
 publish KQLQueryset qs_events
-publish Warehouse wh_ledger
+publish Warehouse wh_ledger (shell only, no DDL)
 replace in pl_ledger_daily.DataPipeline: 5 hit(s) of 00000000-0000-0000-0000-000000000000 with $workspace.$id
 set in pl_ledger_daily.DataPipeline: $.properties.parameters.environment.defaultValue from DEV to PPE
+bindings: fabric-cicd replaces the notebook lakehouse and environment ids itself, so no replace line shows them
 unpublish orphans: needs a live workspace, not run
 not run: nothing is sent to Fabric
 ```
 
-The publish lines are sorted by name. They do not state the order in which fabric-cicd publishes. The orphan line cannot be filled from files: the fabric-cicd documentation describes orphans as items that exist in the target workspace and not in the folder (not verified here).
+The publish lines are sorted by name. They do not state the order in which fabric-cicd publishes.
+
+The Warehouse is published as a shell only: fabric-cicd 1.4.0 creates the item with its name and description (and a creation payload when its `.platform` file holds one, read in `_items/_warehouse.py`) and sends no definition for the item types in `SHELL_ONLY_PUBLISH` (`constants.py`, line 227, `Lakehouse` and `Warehouse` among them), and `_publish_item` in `fabric_workspace.py` (line 768) uses that list to leave out the item files. So the deploy creates no `dw` table and no `dw.usp_load_ledger` in the Warehouse, and the pipeline step `wh_load_ledger` is expected to fail after a plain deploy. This was read in the fabric-cicd 1.4.0 code, not run. Check: print the package folder with the command above, then run `grep -n -A5 SHELL_ONLY_PUBLISH <folder>/constants.py` and `grep -n SHELL_ONLY_PUBLISH <folder>/fabric_workspace.py`. `tests/test_deploy.py::test_the_plan_marks_every_shipped_kind_fabric_cicd_publishes_as_a_shell` checks that the installed fabric-cicd lists `Lakehouse` and `Warehouse` there and that deploy.SHELL_ONLY marks both; the plan lines are checked by tests/test_deploy.py::test_plan_lines_for_both_environments_match_hand_derived_text. The lakehouse `ledger` loses nothing by this: its folder holds only `.platform` (check: `find workspace/ledger.Lakehouse -type f`). See [docs/adr/0018-warehouse-shell-publish.md](adr/0018-warehouse-shell-publish.md) and the proof run in [proof.md](proof.md).
+
+The plan prints the `bindings:` line only when a notebook in the folder binds a lakehouse or an environment in the first `META` block of its `notebook-content.py`, and it names only the kinds it finds, so a folder without notebooks or without bindings gets no such line (`tests/test_deploy.py::test_plan_has_no_bindings_line_without_notebooks`, `tests/test_deploy.py::test_plan_names_only_the_bindings_the_notebooks_hold`). For the shipped folder the line is there because the notebook bindings to the lakehouse `ledger` and the environment `env_ledgerfabric` are not `parameter.yml` entries: fabric-cicd replaces those ids itself while it publishes, so the plan has no `replace in` line for them ([docs/adr/0017-notebook-bindings.md](adr/0017-notebook-bindings.md)). The orphan line cannot be filled from files: the fabric-cicd documentation describes orphans as items that exist in the target workspace and not in the folder (not verified here).
 
 ## Parameter checker rules
 
