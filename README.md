@@ -1,6 +1,6 @@
 # ledgerfabric
 
-ledgerfabric is one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git. Parts that run on a laptop are checked by `make all`. Parts that do not run there are marked "not run". Nothing has run on Microsoft Fabric.
+ledgerfabric is one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git. `make all` runs the checks and tests on a laptop, and docs/status.md lists which parts ran locally and which are marked "not run". Nothing has run on Microsoft Fabric.
 
 ## What this shows
 
@@ -89,7 +89,7 @@ These times come from the code of commit 794db32, before the row hash and the me
 - No KQL has run on any engine. The DuckDB twin of the queryset numbers is compared with sums read from the CSV file.
 - The merge against full reload equality check runs in the tests (3 months) and by hand with `.venv/bin/python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ or a compared table is empty.
 
-Every part, with "ran locally" or "not run", is listed in [docs/status.md](docs/status.md). The layers are described in [docs/pipeline.md](docs/pipeline.md), [docs/warehouse.md](docs/warehouse.md), [docs/realtime.md](docs/realtime.md) and [docs/operations.md](docs/operations.md).
+The list of what ran locally and what did not run is in [docs/status.md](docs/status.md). The layers are described in [docs/pipeline.md](docs/pipeline.md), [docs/warehouse.md](docs/warehouse.md), [docs/realtime.md](docs/realtime.md) and [docs/operations.md](docs/operations.md).
 
 ## Check it yourself
 

@@ -6,7 +6,7 @@ Status: version 0.1.0. The scope below is built, apart from these parts, which a
 
 In a repo that only works inside a live workspace, a reader cannot see whether the notebooks run, whether the pipeline JSON is valid, or whether the T-SQL uses features the Fabric Warehouse lacks, without paying for capacity.
 
-ledgerfabric is one finance ledger flow, laid out the way Fabric stores items in Git. Parts that run on a laptop are checked by `make all`: lint, types, the dash check, the number check and the tests. Parts that do not run there are marked "not run" in docs/status.md. `scripts/reproduce_readme.py --check` computes the data counts and repo counts in README.md, docs/limits.md and docs/benchmark.md again and compares Delta file counts, load averages, dates, commits, the machine line and run settings only with `benchmarks/measured.json`. Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them.
+ledgerfabric is one finance ledger flow, laid out the way Fabric stores items in Git. `make all` runs lint, types, the dash check, the number check and the tests. Parts that do not run there are marked "not run" in docs/status.md. `scripts/reproduce_readme.py --check` computes the data counts and repo counts in README.md, docs/limits.md and docs/benchmark.md again and compares Delta file counts, load averages, dates, commits, the machine line and run settings only with `benchmarks/measured.json`. Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them.
 
 ## User
 
@@ -153,4 +153,4 @@ All rights reserved by Mehmet Tuzunkan, see LICENSE and README. Package metadata
 
 ## Liability and honesty notes
 
-README, demo and reports say: "Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance." Synthetic data only; output is an analysis, never an audit, review or compilation. The README makes no statement about any certification or exam. Claims about behavior or numbers name their check (test, script or demo), and "not run" items are listed in one list.
+README, demo and reports say: "Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance." Synthetic data only; output is an analysis, never an audit, review or compilation. The README makes no statement about any certification or exam. Numbers in README.md, docs/limits.md and docs/benchmark.md are checked by `scripts/reproduce_readme.py --check`, and the "not run" items are listed in docs/status.md.
