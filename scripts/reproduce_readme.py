@@ -460,7 +460,7 @@ def git_note(commit: str, changed: bool | None) -> list[str]:
         return []
     return [
         f"not checked: git cannot tell if commit {clean(commit)} comes before the "
-        "row hash change, so that part of the record note was not compared"
+        "row hash change, so the pages must keep the note that these times predate it"
     ]
 
 

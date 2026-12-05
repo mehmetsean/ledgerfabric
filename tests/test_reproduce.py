@@ -806,7 +806,7 @@ def test_the_record_note_follows_the_merge_change() -> None:
     assert rr.git_note("abc1234", False) == []
     assert rr.git_note("abc1234", None) == [
         "not checked: git cannot tell if commit abc1234 comes before the row hash "
-        "change, so that part of the record note was not compared"
+        "change, so the pages must keep the note that these times predate it"
     ]
 
 
