@@ -13,7 +13,7 @@ types:
 	. "$(VENV)/bin/activate" && mypy --strict src tests scripts
 
 dashes:
-	@! LC_ALL=C git grep -nIP --untracked '\xe2\x80[\x93\x94]' -- . && echo dash check ok
+	@! LC_ALL=C git grep -nIP --untracked '\xe2\x80[\x90-\x95]|\xe2\x88\x92|\xef\xb9\xa3|\xef\xbc\x8d' -- . && echo dash check ok
 
 numbers:
 	. "$(VENV)/bin/activate" && python scripts/reproduce_readme.py --check

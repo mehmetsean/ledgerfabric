@@ -2,7 +2,7 @@
 
 Status: accepted.
 
-Context: the page https://learn.microsoft.com/en-us/fabric/data-engineering/notebook-source-control-deployment says a PySpark notebook is stored as `notebook-content.py` and not as `.ipynb`, and that cell output is not stored. The text of the page does not show the cell markers, only a screenshot.
+Context: the page https://learn.microsoft.com/en-us/fabric/data-engineering/notebook-source-control-deployment (not checked again) says a PySpark notebook is stored as `notebook-content.py` and not as `.ipynb`, and that cell output is not stored. The text of the page does not show the cell markers, only a screenshot.
 
 Options: store `.ipynb` files (the page says Fabric does not); store `notebook-content.py` with the cell markers written by hand.
 
