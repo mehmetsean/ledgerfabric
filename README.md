@@ -12,11 +12,7 @@ Synthetic data, seed 42, 12 months, computed from the CSV files with the Python 
 
 The incremental silver MERGE was also timed against a full reload of silver and gold from all bronze rows: [docs/benchmark.md](docs/benchmark.md).
 
-Check the numbers in this README, [docs/limits.md](docs/limits.md) and [docs/benchmark.md](docs/benchmark.md) with `make numbers` (a part of `make all`) or `.venv/bin/python scripts/reproduce_readme.py --check`. It exits 1 if a number differs.
-
-It prints at most 40 mismatch lines and then a count of the rest. Data counts and repo counts are computed again from the code, the files in the repo and the synthbiz CSV files. Delta file counts, load averages, dates, commits, the machine line and run settings of the timing runs are only compared with [benchmarks/measured.json](benchmarks/measured.json), a record of hand runs.
-
-Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded merge or full reload time below 1 second. A short list of fixed phrases (list markers, exit codes, example values) is exempt, each with its reason in the script, and so are the file paths of decision records that exist.
+Check the numbers in this README, [docs/limits.md](docs/limits.md) and [docs/benchmark.md](docs/benchmark.md) with `make numbers` (a part of `make all`) or `.venv/bin/python scripts/reproduce_readme.py --check`. It exits 1 if a number differs. What it computes again and what it only compares with a record is in [How the number check works](docs/benchmark.md#how-the-number-check-works).
 
 ## Result
 
@@ -123,7 +119,7 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 
 - The Warehouse files have not run on any T-SQL engine, and no KQL has run on any engine. Check: the "not run" rows in [docs/status.md](docs/status.md), which `.venv/bin/pytest tests/test_report.py --no-cov` compares with the demo pages.
 - The proof script has never run on Microsoft Fabric, and the environment `env_ledgerfabric` with the package wheel has never been published there. Its request shapes are read from Microsoft Learn pages or not confirmed at all. See [docs/proof.md](docs/proof.md). Check: the "not run" rows for the proof run and the environment in [docs/status.md](docs/status.md), and `.venv/bin/pytest tests/test_proof.py --no-cov` runs it against a fake Fabric service only.
-- The Warehouse is published as a shell only by fabric-cicd 1.4.0, so a proof run is expected to fail at `wh_load_ledger` and the best expected result is `result: unverified: known limit`, exit code 3. The cause of that failure is not checked; the error is kept in the evidence. See [docs/adr/0018-warehouse-shell-publish.md](docs/adr/0018-warehouse-shell-publish.md). Check: `.venv/bin/pytest tests/test_proof_steps.py tests/test_deploy.py -k "shell" --no-cov`.
+- The Warehouse is published as a shell only by fabric-cicd 1.4.0, so a proof run is expected to fail at `wh_load_ledger` and the expected result is `result: unverified: known limit`, exit code 3. The cause of that failure is not checked; the error is kept in the evidence. See [docs/adr/0018-warehouse-shell-publish.md](docs/adr/0018-warehouse-shell-publish.md). Check: `.venv/bin/pytest tests/test_proof_steps.py tests/test_deploy.py -k "shell" --no-cov`.
 - `dim_vendor`, `dim_customer` and `dim_date` are read from the open item gold tables, and the load deletes no dimension row, so they keep keys whose invoices are paid. `fct_gl_line` holds trial balance rows, not journal lines. See [docs/warehouse.md](docs/warehouse.md#grain-notes). Check: `.venv/bin/pytest tests/test_docs.py tests/test_warehouse.py -k "grain or deletes_no_dimension" --no-cov`.
 - The timing record was made on one machine while other work ran on it, so it says little about other machines and nothing about Microsoft Fabric. Check: `make numbers` compares the timing text with [benchmarks/measured.json](benchmarks/measured.json).
 - All data is synthetic. Check: [DATA.md](DATA.md) names the generator and its pinned commit, and `tests/test_env.py` compares that pin with pyproject.toml.

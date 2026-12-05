@@ -2,7 +2,16 @@
 
 Synthetic data only. Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.
 
-`.venv/bin/python scripts/reproduce_readme.py --check` checks the numbers on this page, apart from the exempt phrases listed with reasons in the script and the file paths of decision records that exist. Input row, batch and planted row counts are computed again from the synthbiz data. Delta file counts, run settings, dates, commits, the machine line and load averages are only compared with [benchmarks/measured.json](../benchmarks/measured.json). Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded merge or full reload time below 1 second.
+## How the number check works
+
+`.venv/bin/python scripts/reproduce_readme.py --check` checks the numbers on this page, in the [README](../README.md) and in [limits.md](limits.md). It prints at most 40 mismatch lines and then a count of the rest.
+
+- Input row, batch and planted row counts are computed again from the code and the synthbiz data. Repo counts are computed again from the files in the repo.
+- Delta file counts, run settings, dates, commits, the machine line and load averages are only compared with [benchmarks/measured.json](../benchmarks/measured.json), a record of hand runs.
+- Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded merge or full reload time below 1 second.
+- A short list of fixed phrases (list markers, exit codes, example values) is exempt, each with its reason in the script, and so are the file paths of decision records that exist.
+
+## Record
 
 The record was typed by hand:
 
