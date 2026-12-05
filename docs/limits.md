@@ -24,7 +24,7 @@ The detailed limits of ledgerfabric. The short list is in the [README](../README
 - In `ledgerfabric.lakehouse`, `cast_strings` alone does not check the form: Spark reads `2025` as `2025-01-01` and drops trailing text such as `T` or a space and a word after the day (`tests/test_lakehouse.py::test_a_partial_date_is_read_as_the_first_day`).
 - In the gold build (`ledgerfabric.lakehouse`), a null amount is left out of the sums, so a null payment counts as nothing paid, and an invoice with a null amount is not an open item (`tests/test_lakehouse.py::test_gold_open_items_edge_cases`).
 - The batch file rules of the bronze load (`ledgerfabric.shim` runs the notebook) are in [shim.md](shim.md).
-- Open items: an invoice paid for more than its amount is dropped from the open items list, and a payment or receipt whose invoice id matches no invoice is ignored.
+- Open items: an invoice paid for more than its amount is dropped from the open items list, and a payment or receipt whose invoice id matches no invoice is ignored (`tests/test_lakehouse.py::test_gold_open_items_edge_cases`).
 - The bronze file hash and period scoped gold from the spec are not built.
 - The order test loads all 6 orders of 3 batches, not larger sets.
 - The equality check compares the final state only, not the state after each batch.
@@ -37,10 +37,10 @@ The detailed limits of ledgerfabric. The short list is in the [README](../README
 ## Warehouse
 
 - The pipeline step `wh_load_ledger` runs only the DuckDB twin locally. The procedure, its `MERGE`, `DELETE` and `INSERT` statements and the table DDL are linted and parsed, never run. The shape of the stored procedure activity in the pipeline JSON is written from the Data Factory style and is not confirmed by an export.
-- T-SQL integer division and `LEN` differ in DuckDB: `7 / 2` is 3 in T-SQL and 3.5 in DuckDB, and `LEN` ignores trailing spaces only in T-SQL. The shipped twin SELECTs use no slash. The T-SQL values are documented behavior, not run here. See [warehouse.md](warehouse.md).
+- T-SQL integer division and `LEN` differ in DuckDB: `7 / 2` is 3 in T-SQL and 3.5 in DuckDB, and `LEN` ignores trailing spaces only in T-SQL. The shipped twin SELECTs use no slash. The T-SQL values are not run here. See [warehouse.md](warehouse.md).
 - The T-SQL lint is a text scan with 10 rules and does not read text inside strings.
 - DuckDB is another dialect than the Fabric Warehouse. See the limits in [warehouse.md](warehouse.md) and the decisions in [docs/adr/0004-gold-in-lakehouse.md](adr/0004-gold-in-lakehouse.md), [docs/adr/0005-warehouse-business-keys.md](adr/0005-warehouse-business-keys.md) and [docs/adr/0006-local-tsql-strategy.md](adr/0006-local-tsql-strategy.md).
-- `dim_vendor`, `dim_customer` and `dim_date` are built from the open item gold tables only, so a vendor or customer with no open invoice is not in them and `dim_date` holds only invoice and due dates of open items. `fct_gl_line` holds trial balance rows (period and account sums), not journal lines. See [warehouse.md](warehouse.md#grain-notes).
+- `dim_vendor`, `dim_customer` and `dim_date` are built from the open item gold tables only. The load deletes no dimension row, so they hold every key that had an open invoice at some load, also after it is paid, and the invoice dates of a paid key can be out of date. `dim_date` holds invoice and due dates of invoices that were open at some load. `fct_gl_line` holds trial balance rows (period and account sums), not journal lines. See [warehouse.md](warehouse.md#grain-notes).
 - The open item facts `fct_ap_open` and `fct_ar_open` are reloaded in full, not by period, because they have no period column.
 
 ## Real time and operations
