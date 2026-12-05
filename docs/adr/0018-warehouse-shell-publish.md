@@ -1,0 +1,29 @@
+# ADR 18: The proof run treats the Warehouse step as a known limit
+
+Status: accepted.
+
+Context: fabric-cicd 1.4.0 publishes a Warehouse as a shell only. `SHELL_ONLY_PUBLISH` in its `constants.py` (line 227) lists `Warehouse`, and `_publish_item` in `fabric_workspace.py` (line 768) sends no item files for the types in that list. So a deploy of `workspace/` creates the Warehouse `wh_ledger` without the `dw` tables and without `dw.usp_load_ledger`. In a proof run the pipeline step `wh_load_ledger` is then expected to fail, `fail_warehouse` runs and `nb_quality` does not run. This was read in the fabric-cicd 1.4.0 code and not run against Fabric. Check: print the package folder with the command in [deploy.md](../deploy.md), then run `grep -n -A5 SHELL_ONLY_PUBLISH <folder>/constants.py`; `tests/test_deploy.py::test_the_shell_only_kinds_are_shell_only_in_fabric_cicd` checks the installed package.
+
+Options:
+
+- (a) Add a proof step that runs the Warehouse DDL and the procedure through the SQL endpoint of the Warehouse before the pipeline starts. Trade-off: it needs a TDS driver and a new dependency, and the step cannot be tested without Fabric either.
+- (b) Keep the pipeline as it is. The proof run judges the three lakehouse notebooks on their own and reports a failed `wh_load_ledger` with a missing `nb_quality` as a known limit, not as a pass of the whole pipeline. Trade-off: the Warehouse load and the quality notebook are not proven on Fabric.
+
+Decision: (b). It adds no dependency and keeps the proof result honest: the result line says `result: passed with known limit`, the exit code is 3, and `steps.json` holds the result and the limit text.
+
+Rules of the verdict (`ledgerfabric.proof_steps.runs_verdict`):
+
+- `nb_bronze_load`, `nb_silver_merge` and `nb_gold_build` must each be listed, and every run of each must be `Succeeded`.
+- When every run of `wh_load_ledger` is `Failed`, the run is the known limit: `nb_quality` must be missing or `Skipped`, `fail_warehouse` may be missing, `Succeeded`, `Failed` or `Skipped`, and the other `fail_` activities may only be missing or `Skipped`.
+- Otherwise `wh_load_ledger` and `nb_quality` must be listed and `Succeeded`, and every `fail_` activity must be missing or `Skipped`.
+- Any other status of any activity fails the run.
+
+Any `Failed` of `wh_load_ledger` counts as the known limit, also one with another cause; its error code is kept in `activity_runs.json`.
+
+Not confirmed: whether Fabric lists activities that did not run, whether it shows them as `Skipped`, and which status a `Fail` activity that ran gets. The verdict accepts the forms above for that reason.
+
+Next step: option (a), listed in [limits.md](../limits.md).
+
+Complexity: one pass over the activity runs, O(R) for R runs.
+
+Check: `tests/test_proof_steps.py` and `tests/test_proof_run.py::test_a_warehouse_shell_failure_passes_with_the_known_limit`.
