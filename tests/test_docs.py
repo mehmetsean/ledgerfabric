@@ -1,5 +1,6 @@
 import csv
 import inspect
+import json
 import re
 import subprocess
 import tomllib
@@ -59,6 +60,40 @@ def test_readme_links_resolve():
     assert len(links) >= 5
     for link in links:
         assert (ROOT / link).exists(), link
+
+
+MERMAID = re.compile(r"^```mermaid\n(.*?)^```$", re.MULTILINE | re.DOTALL)
+EDGE = re.compile(r"^\s*(\w+)(?:\[[^\]]*\])? --> (\w+)(?:\[[^\]]*\])?$")
+
+
+def flow_diagram() -> str:
+    found = MERMAID.findall(read("README.md"))
+    assert len(found) == 1
+    return str(found[0])
+
+
+def pipeline_edges() -> set[tuple[str, str]]:
+    path = "workspace/pl_ledger_daily.DataPipeline/pipeline-content.json"
+    data = json.loads(read(path))
+    return {
+        (dep["activity"], act["name"])
+        for act in data["properties"]["activities"]
+        for dep in act.get("dependsOn", [])
+        if dep["dependencyConditions"] == ["Succeeded"]
+    }
+
+
+def test_the_flow_diagram_follows_the_pipeline_and_the_items() -> None:
+    text = flow_diagram()
+    edges = {m.groups() for line in text.splitlines() if (m := EDGE.match(line))}
+    activities = {name for edge in pipeline_edges() for name in edge}
+    shown = {edge for edge in edges if set(edge) <= activities}
+    assert len(pipeline_edges()) == 4
+    assert shown == pipeline_edges()
+    items = {p.name.split(".")[0] for p in (ROOT / "workspace").glob("*.*")}
+    named = set(re.findall(r"\b(?:nb|wh|kdb|qs|eh|pl)_\w+", text))
+    assert {"pl_ledger_daily", "nb_stream_events", "kdb_events", "qs_events"} <= named
+    assert named <= items | activities
 
 
 def test_adr_paths_in_docs_exist():
@@ -285,7 +320,7 @@ def test_warehouse_page_lists_the_rules_tables_and_caps_of_the_code() -> None:
 
 def test_other_docs_state_the_same_counts_and_note() -> None:
     rules, tables = len(RULE_NAMES), len(TWIN_NAMES)
-    assert f"text scan with {rules} rules" in read("README.md")
+    assert f"text scan with {rules} rules" in read("docs/limits.md")
     assert f"DDL for {tables} tables" in read("README.md")
     assert f"DDL for {tables} tables" in read("CHANGELOG.md")
     assert f"DDL for the {tables} `dw` tables" in read("docs/spec.md")
@@ -451,3 +486,32 @@ def test_every_equality_stop_in_the_docs_names_the_empty_table() -> None:
     assert len(found) >= 2
     for name, line in found:
         assert "or a compared table is empty" in line, (name, line)
+
+
+OPEN_ITEMS = {"gold_ap_open_items", "gold_ar_open_items"}
+
+
+def test_the_warehouse_grain_notes_follow_the_twin_selects() -> None:
+    read_from = {
+        name: set(re.findall(r"ledger\.dbo\.(\w+)", read(f"warehouse_twin/{name}.sql")))
+        for name in (
+            "dim_vendor",
+            "dim_customer",
+            "dim_date",
+            "fct_gl_line",
+            "dim_account",
+        )
+    }
+    assert read_from["dim_account"] == {"gold_trial_balance"}
+    for name in ("dim_vendor", "dim_customer", "dim_date"):
+        assert read_from[name]
+        assert read_from[name] <= OPEN_ITEMS, name
+    assert read_from["fct_gl_line"] == {"gold_trial_balance"}
+    note = (
+        "`dim_vendor`, `dim_customer` and `dim_date` are built from the open item "
+        "gold tables only"
+    )
+    rows = "`fct_gl_line` holds trial balance rows"
+    for name in ("docs/warehouse.md", "docs/limits.md"):
+        assert note in read(name), name
+        assert rows in read(name), name

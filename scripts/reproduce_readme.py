@@ -14,7 +14,7 @@ import duckdb
 from synthbiz.generate import Params, generate
 from synthbiz.io import write_dataset
 
-from ledgerfabric import quality, tsql
+from ledgerfabric import __version__, quality, tsql
 from ledgerfabric.batches import split_batches
 from ledgerfabric.env import JDK_MAJOR, PINS, PYTHON_MINOR
 from ledgerfabric.local import LAYERS
@@ -23,6 +23,7 @@ from ledgerfabric.pipeline import PipelineError, clean, parse_json, read_file
 
 ROOT = Path(__file__).resolve().parent.parent
 README = "README.md"
+LIMITS = "docs/limits.md"
 BENCH = "docs/benchmark.md"
 RECORD = "benchmarks/measured.json"
 FORMAT = "ledgerfabric-bench-1"
@@ -55,7 +56,7 @@ NUMBER = re.compile(
     rf"\d+|(?<!{LETTER})(?:{'|'.join(WORDS + MORE_WORDS)})(?!{LETTER})",
     re.IGNORECASE,
 )
-ADR_PATH = re.compile(r"docs/adr/\d{4}-[a-z0-9-]+\.md")
+ADR_PATH = re.compile(r"(?:docs/)?adr/\d{4}-[a-z0-9-]+\.md")
 Record = dict[str, Any]
 Rule = tuple[Callable[[Any], bool], str]
 SHORTEST_NOTE = (
@@ -80,6 +81,9 @@ EXEMPT: dict[str, dict[str, str]] = {
         "exits with 0 when no step failed, 1 when a step failed and 2 when": (
             "exit codes, tests/test_monitor.py"
         ),
+        "exits 1 if a number differs": "exit code, tests/test_reproduce.py",
+    },
+    LIMITS: {
         "only inside one batch": "rule wording, not a count",
         "Two loads with the same sequence number": "rule wording, not a count",
         "such as `12.5` or `12.5x`": "example values",
@@ -87,7 +91,6 @@ EXEMPT: dict[str, dict[str, str]] = {
             "example, tests/test_lakehouse.py::test_a_partial_date_is_read_as"
             "_the_first_day"
         ),
-        "exits 1 if a number differs": "exit code, tests/test_reproduce.py",
         "offline validator of fabric-cicd 1.4.0": (
             "version pin, tests/test_docs.py; validator test, tests/test_deploy.py"
         ),
@@ -405,20 +408,33 @@ def timing_sentence(record: Record) -> str:
     return f"In the recorded run{busy}, {'; '.join(parts)}."
 
 
+def record_note(record: Record) -> str:
+    commit = record["commit"]
+    return (
+        f"These times come from the code of commit {commit}, before the row hash "
+        "and the merge sequence rule changed, and were not measured again: "
+        f"`git log --oneline {commit}..HEAD -- src/ledgerfabric/lakehouse.py` lists "
+        "the later changes."
+    )
+
+
+def order_count(root: Path) -> int:
+    return test_value(root, "tests/test_properties.py", r"^COUNT = (\d+)$")
+
+
 def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
     items = len(list((root / "workspace").glob("*/.platform")))
     tables = len(list(root.glob("workspace/*.Warehouse/dw/Tables/*.sql")))
     checks = len(quality.CHECK_NAMES)
     rules = len(tsql.RULE_NAMES)
     fixture = test_value(root, "tests/conftest.py", r"Params\(seed=42, months=(\d+)\)")
-    orders = test_value(root, "tests/test_properties.py", r"^COUNT = (\d+)$")
+    orders = order_count(root)
     python = ".".join(str(part) for part in PYTHON_MINOR)
     stack = f"Python {python}, JDK {JDK_MAJOR}"
     pins = f"pyspark {PINS['pyspark']}, delta-spark {PINS['delta-spark']}"
-    row = duckdb.connect().execute("select 7 / 2").fetchone()
-    duck = row[0] if row else None
     replays, amends = plant_defaults()
     return [
+        f"Status: version {__version__}.",
         f"{number_word(items).capitalize()} items in `workspace/`",
         f"DDL for {tables} tables",
         f"{number_word(checks)} data quality checks",
@@ -435,10 +451,6 @@ def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
         "rest.",
         f"To check merge against full reload on {MONTHS} months of synthetic data: "
         f"`.venv/bin/python benchmarks/run.py --months {MONTHS} --equality-only`",
-        f"The local Delta version is {PINS['delta-spark']},",
-        f"`7 / 2` is {7 // 2} in T-SQL and {duck} in DuckDB",
-        f"text scan with {rules} rules",
-        f"all {math.factorial(orders)} orders of {orders} batches",
         f"Synthetic data, seed {SEED}, {MONTHS} months",
         data_table(data),
         f"{replays} replayed rows and {amends} amended row per batch after the first",
@@ -453,8 +465,21 @@ def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
             ],
         ),
         timing_sentence(record),
+        record_note(record),
         readme_limit(record),
         SHORTEST_NOTE,
+    ]
+
+
+def limits_claims(root: Path) -> list[str]:
+    orders = order_count(root)
+    row = duckdb.connect().execute("select 7 / 2").fetchone()
+    duck = row[0] if row else None
+    return [
+        f"The local Delta version is {PINS['delta-spark']},",
+        f"`7 / 2` is {7 // 2} in T-SQL and {duck} in DuckDB",
+        f"text scan with {len(tsql.RULE_NAMES)} rules",
+        f"all {math.factorial(orders)} orders of {orders} batches",
     ]
 
 
@@ -566,8 +591,10 @@ def check_text(root: Path, name: str, text: str, claims: list[str]) -> list[str]
                 f"{name}: expected once, found {found} times: {clean(phrase, 600)}"
             )
         rest = rest.replace(phrase, " | ")
+    folders = [root, root / Path(name).parent]
     rest = ADR_PATH.sub(
-        lambda m: " " if (root / m.group()).is_file() else m.group(), rest
+        lambda m: " " if any((f / m.group()).is_file() for f in folders) else m.group(),
+        rest,
     )
     for line in rest.split("\n"):
         for match in NUMBER.finditer(line):
@@ -585,6 +612,7 @@ def all_claims(root: Path) -> tuple[dict[str, list[str]], list[str]]:
     first = synthetic_numbers(SEED, MONTHS)
     claims = {
         README: readme_claims(root, record, first),
+        LIMITS: limits_claims(root),
         BENCH: benchmark_claims(record, data),
     }
     return claims, record_problems(record, data)
@@ -599,7 +627,9 @@ def check(root: Path) -> tuple[int, list[str]]:
 
 
 def main(argv: list[str], root: Path = ROOT) -> int:
-    parser = CleanParser(description="Rebuild the numbers of README and benchmark page")
+    parser = CleanParser(
+        description="Rebuild the numbers of README, limits and benchmark pages"
+    )
     parser.add_argument("--check", action="store_true", help="compare with the pages")
     args = parser.parse_args(argv)
     try:
@@ -618,7 +648,8 @@ def main(argv: list[str], root: Path = ROOT) -> int:
             shown.append(f"and {len(problems) - MAX_PROBLEMS} more")
         show([*shown, TIMING_NOTE])
         return 1
-    show([f"ok: {total} statements match {README} and {BENCH}", TIMING_NOTE])
+    pages = f"{README}, {LIMITS} and {BENCH}"
+    show([f"ok: {total} statements match {pages}", TIMING_NOTE])
     return 0
 
 

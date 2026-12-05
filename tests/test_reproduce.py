@@ -14,7 +14,7 @@ from synthbiz.io import write_dataset
 from ledgerfabric.batches import split_batches
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGES = [rr.README, rr.BENCH]
+PAGES = [rr.README, rr.LIMITS, rr.BENCH]
 
 HAND = {
     "journal_lines": [
@@ -377,7 +377,7 @@ def test_both_pages_state_the_shortest_timing() -> None:
     sentence = "The check refuses a recorded merge or full reload time below 1 second."
     claims = rr.benchmark_claims(rr.parse_record(GOOD), {12: numbers(12, 100)})
     assert sentence in claims
-    for name in PAGES:
+    for name in (rr.README, rr.BENCH):
         assert (ROOT / name).read_text(encoding="utf-8").count(sentence) == 1
 
 
@@ -422,6 +422,7 @@ def test_the_committed_pages_pass_the_check(
     assert rr.main(["--check"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("ok: ")
+    assert f"match {rr.README}, {rr.LIMITS} and {rr.BENCH}" in out
     assert "(rates against seconds, last batch not above sequence)" in out
 
 
@@ -577,7 +578,7 @@ def test_a_cleared_note_makes_the_check_fail(
 )
 def test_the_forms_named_in_the_limits_are_not_seen(form: str) -> None:
     assert rr.NUMBER.search(f"It is {form} here") is None
-    assert form.isascii() is False or form in (ROOT / rr.README).read_text("utf-8")
+    assert form.isascii() is False or form in (ROOT / rr.LIMITS).read_text("utf-8")
 
 
 @pytest.mark.parametrize("word", [*rr.WORDS, *rr.MORE_WORDS, "7", "v7"])
@@ -602,6 +603,24 @@ def test_a_number_word_inside_a_longer_word_is_not_seen(text: str) -> None:
     assert rr.NUMBER.search(f"It is {text} here") is None
 
 
+@pytest.mark.parametrize(
+    ("name", "path", "seen"),
+    [
+        (rr.LIMITS, "adr/0001-item-layout-checker.md", False),
+        (rr.LIMITS, "docs/adr/0001-item-layout-checker.md", False),
+        (rr.README, "docs/adr/0001-item-layout-checker.md", False),
+        (rr.README, "adr/0001-item-layout-checker.md", True),
+        (rr.LIMITS, "adr/9999-item-layout-checker.md", True),
+    ],
+)
+def test_a_decision_record_path_is_read_from_the_page_folder(
+    name: str, path: str, seen: bool
+) -> None:
+    found = problems_of(name, f"See {path} here.", [])
+    numbers = [line for line in found if "unchecked number" in line]
+    assert bool(numbers) is seen, found
+
+
 def test_every_exempt_phrase_gives_a_reason() -> None:
     assert sorted(rr.EXEMPT) == sorted(PAGES)
     for found in rr.EXEMPT.values():
@@ -615,6 +634,7 @@ def copied(tmp_path: Path) -> Path:
         shutil.copytree(ROOT / folder, tmp_path / folder)
     names = [
         rr.README,
+        rr.LIMITS,
         rr.RECORD,
         "tests/conftest.py",
         "tests/test_properties.py",
@@ -701,7 +721,7 @@ def test_a_long_list_of_mismatches_is_cut_with_a_count(
     assert re.search(r"^and \d+ more$", out, re.MULTILINE)
 
 
-@pytest.mark.parametrize("name", [rr.README, rr.RECORD, "tests/conftest.py"])
+@pytest.mark.parametrize("name", [rr.README, rr.LIMITS, rr.RECORD, "tests/conftest.py"])
 def test_a_missing_input_is_one_error_line(
     name: str, copied: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -727,6 +747,7 @@ def test_without_check_the_numbers_are_printed(
     assert rr.main([]) == 0
     out = capsys.readouterr().out
     assert "== README.md" in out
+    assert "== docs/limits.md" in out
     assert "== docs/benchmark.md" in out
     assert "| bronze rows | " in out
     assert rr.TIMING_NOTE in out
