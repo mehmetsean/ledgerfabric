@@ -18,7 +18,7 @@ ledgerfabric is planned to be one finance ledger flow, laid out the way Fabric s
 
 Data: synthbiz output at a pinned commit (e60de62, tag v0.2.0), read-only. Check: `gh api repos/mehmetsean/synthbiz/commits/v0.2.0 --jq .sha` starts with e60de62. The repo has its own small seeded batch splitter (monthly batches, planted replayed rows and amended rows, answer key in JSON).
 
-Repo layout follows the Fabric Git format (item folder is `{displayName}.{Type}`, each with `.platform` v2 holding `$schema`, `config.logicalId`, `metadata.type`, `metadata.displayName`):
+Repo layout is modeled on the Fabric Git format and not checked against a real export (item folder is `{displayName}.{Type}`, each with `.platform` v2 holding `$schema`, `config.logicalId`, `metadata.type`, `metadata.displayName`):
 
 - `workspace/ledger.Lakehouse/` (.platform, metadata only; Learn says tables are not tracked in Git).
 - `workspace/nb_*.Notebook/` (.platform, `notebook-content.py`): bronze load, silver merge, gold build, stream, quality checks, maintenance (built). Each binds the lakehouse and the environment in its first metadata block (built, docs/adr/0017-notebook-bindings.md).
@@ -49,7 +49,7 @@ Layers and flow:
 ## Design choices (ADR list, docs/adr)
 
 1. Item layout from the Git source format page; a checker enforces it (logicalId is a GUID and unique, directory equals `{displayName}.{type}`, `type` is case sensitive, required files per type, no `item.metadata.json` next to `.platform`, path under 250 characters, files under 25 MB). Trade-off: the Learn text names the files for notebooks, pipelines, Eventhouse and KQL database, but the Warehouse folder layout is shown only as a screenshot. The checker is strict where the page is explicit and lenient for Warehouse (needs `.platform` and `.sql` files). A real export and the proof run are planned to confirm it.
-2. Notebooks stored as `notebook-content.py`, not `.ipynb`, as Fabric does. The cell markers follow the Fabric style and are not checked. A parser that reports unknown markers is planned (docs/adr/0002-notebook-source-format.md).
+2. Notebooks stored as `notebook-content.py`, not `.ipynb`, as the Fabric source control page linked in ADR 2 says. The cell markers are modeled on the Fabric style and are not checked against a real export. A parser that reports unknown markers is planned (docs/adr/0002-notebook-source-format.md).
 3. Delta incremental load: MERGE on business key with hash condition, versus full reload of silver and gold (the benchmark baseline), versus append and deduplicate on read. Chosen MERGE. Trade-off: shuffle join cost; may lose to full reload at laptop size, published either way.
 4. Gold lives in the Lakehouse; the Warehouse reads it. Alternative: build gold in the Warehouse only. Chosen split because it shows both engines and the SQL analytics endpoint path, at the cost of two copies of gold. A test compares both.
 5. Warehouse keys: business keys, not IDENTITY. Learn lists `IDENTITY` as supported (source: https://learn.microsoft.com/en-us/fabric/data-warehouse/tsql-surface-area), but changing identity columns can break Git commit and update (source: https://learn.microsoft.com/en-us/fabric/data-warehouse/git-integration). Fabric allows primary key, unique and foreign key only as `NOT ENFORCED` (source: https://learn.microsoft.com/en-us/fabric/data-warehouse/table-constraints), so integrity is checked by queries in the tests, not by constraints.

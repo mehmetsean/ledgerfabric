@@ -25,6 +25,7 @@ POINTS = [
     0xFE63,
     0xFF0D,
     0x058A,
+    0x02D7,
 ]
 
 
