@@ -137,6 +137,8 @@ def utc_day(text: str) -> date | None:
     try:
         zone = UTC
         if sign is not None:
+            if int(hours) > 23 or int(minutes) > 59:
+                return None
             shift = timedelta(hours=int(hours), minutes=int(minutes))
             zone = timezone(-shift if sign == "-" else shift)
         moment = datetime(
