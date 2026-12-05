@@ -140,7 +140,7 @@ You need [uv](https://docs.astral.sh/uv/) on the PATH, because `make setup` make
 
 The demo pages load nothing from outside and leave out run times, so `make demo` does not change the committed pages. `tests/test_report.py` checks the committed pages for outside links and local paths. A browser check is not part of this repo.
 
-CI on GitHub Actions runs ruff, mypy, the dash check and the tests on pull requests and on pushes to main. The tests also run the number check on README.md, docs/limits.md and docs/benchmark.md. While the repo is private, CI runs on a free runner on the owner's own machine, not on a GitHub-hosted runner.
+CI on GitHub Actions runs ruff, mypy, the dash check and the tests on pull requests and on pushes to main. The tests also run the number check on README.md, docs/limits.md and docs/benchmark.md.
 
 To check merge against full reload on 12 months of synthetic data: `.venv/bin/python benchmarks/run.py --months 12 --equality-only`. Without `--equality-only` it prints a timing table. The recorded runs are in [docs/benchmark.md](docs/benchmark.md).
 
