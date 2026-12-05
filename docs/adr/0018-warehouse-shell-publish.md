@@ -2,7 +2,7 @@
 
 Status: accepted.
 
-Context: fabric-cicd 1.4.0 publishes a Warehouse as a shell only. `SHELL_ONLY_PUBLISH` in its `constants.py` (line 227) lists `Warehouse`, and `_publish_item` in `fabric_workspace.py` (line 768) sends no item files for the types in that list. So a deploy of `workspace/` creates the Warehouse `wh_ledger` without the `dw` tables and without `dw.usp_load_ledger`. In a proof run the pipeline step `wh_load_ledger` is then expected to fail, `fail_warehouse` runs and `nb_quality` does not run. This was read in the fabric-cicd 1.4.0 code and not run against Fabric. Check: print the package folder with the command in [deploy.md](../deploy.md), then run `grep -n -A5 SHELL_ONLY_PUBLISH <folder>/constants.py`; `tests/test_deploy.py::test_the_shell_only_kinds_are_shell_only_in_fabric_cicd` checks the installed package.
+Context: fabric-cicd 1.4.0 publishes a Warehouse as a shell only. `SHELL_ONLY_PUBLISH` in its `constants.py` (line 227) lists `Warehouse`, and `_publish_item` in `fabric_workspace.py` (line 768) sends no item files for the types in that list. So a deploy of `workspace/` creates the Warehouse `wh_ledger` without the `dw` tables and without `dw.usp_load_ledger`. In a proof run the pipeline step `wh_load_ledger` is then expected to fail, `fail_warehouse` runs and `nb_quality` does not run. This was read in the fabric-cicd 1.4.0 code and not run against Fabric. Check: print the package folder with the command in [deploy.md](../deploy.md), then run `grep -n -A5 SHELL_ONLY_PUBLISH <folder>/constants.py` and `grep -n SHELL_ONLY_PUBLISH <folder>/fabric_workspace.py`; `tests/test_deploy.py::test_the_plan_marks_every_shipped_kind_fabric_cicd_publishes_as_a_shell` checks the installed package.
 
 Options:
 

@@ -38,7 +38,10 @@ FINISHED = ("Completed", "Failed", "Cancelled", "Deduped")
 LAKE_NOTEBOOKS = ("nb_bronze_load", "nb_silver_merge", "nb_gold_build")
 WAREHOUSE_STEP = "wh_load_ledger"
 QUALITY_STEP = "nb_quality"
-SHELL_LIMIT = "warehouse published as a shell by fabric-cicd 1.4.0, see ADR 18"
+SHELL_LIMIT = (
+    "wh_load_ledger failed; fabric-cicd 1.4.0 publishes a Warehouse as a shell"
+    " only (not checked in this run), see ADR 18"
+)
 OK = "ok"
 LIMIT = "known limit"
 FAILED = "failed"
@@ -278,7 +281,7 @@ def runs_verdict(runs: list[dict[str, Any]]) -> tuple[str, str]:
         return FAILED, "; ".join(parts)
     if shell:
         return LIMIT, (
-            f"{SHELL_LIMIT}: {WAREHOUSE_STEP} Failed, {QUALITY_STEP} did not run,"
+            f"{SHELL_LIMIT}; {QUALITY_STEP} did not run;"
             f" {', '.join(LAKE_NOTEBOOKS)} Succeeded"
         )
     return OK, f"{len(runs)} activity runs, the five main activities Succeeded"

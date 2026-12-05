@@ -88,6 +88,12 @@ EXEMPT: dict[str, dict[str, str]] = {
             "exit codes, tests/test_monitor.py"
         ),
         "exits 1 if a number differs": "exit code, tests/test_reproduce.py",
+        "published as a shell only by fabric-cicd 1.4.0": (
+            "version pin, tests/test_docs.py; shell list, tests/test_deploy.py"
+        ),
+        "`result: passed with known limit`, exit code 3": (
+            "exit code, tests/test_proof_run.py"
+        ),
     },
     LIMITS: {
         "only inside one batch": "rule wording, not a count",

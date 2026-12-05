@@ -496,7 +496,9 @@ def plan_lines(root: Path, environment: str) -> list[str]:
         " (needs schema/tables.json and one folder batches/<batch_id>/)",
         f"4 run pipeline {PIPELINE} (jobType Pipeline) with batch_id set to"
         f" <batch_id>, poll for up to {int(JOB_DEADLINE // 60)} minutes, read the"
-        " activity runs",
+        " activity runs; wh_load_ledger is expected to fail because fabric-cicd"
+        " 1.4.0 publishes the Warehouse as a shell only (ADR 18), so the best"
+        " expected result is passed with known limit, exit code 3",
         f"5 {COUNTS}: bronze and silver against batches/<batch_id>/,"
         " gold tables must exist",
         f"6 run the {len(queries)} queries of {QUERYSET} on {DATABASE} and expect"

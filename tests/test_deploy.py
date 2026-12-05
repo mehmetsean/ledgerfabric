@@ -22,6 +22,7 @@ from ledgerfabric.deploy import (
     check_parameters,
     check_schedule,
     checked_plan,
+    item_folders,
     load_file,
     main,
     parse_json,
@@ -550,7 +551,7 @@ def test_plan_lines_for_both_environments_match_hand_derived_text() -> None:
             "publish Eventhouse eh_ledger",
             "publish Environment env_ledgerfabric",
             "publish KQLDatabase kdb_events",
-            "publish Lakehouse ledger",
+            "publish Lakehouse ledger (shell only)",
             "publish Notebook nb_bronze_load",
             "publish Notebook nb_gold_build",
             "publish Notebook nb_maintenance",
@@ -569,11 +570,15 @@ def test_plan_lines_for_both_environments_match_hand_derived_text() -> None:
         ]
 
 
-def test_the_shell_only_kinds_are_shell_only_in_fabric_cicd() -> None:
+def test_the_plan_marks_every_shipped_kind_fabric_cicd_publishes_as_a_shell() -> None:
     from fabric_cicd import constants
 
-    assert deploy.SHELL_ONLY == ("Warehouse",)
-    assert "Warehouse" in constants.SHELL_ONLY_PUBLISH
+    shipped = {folder.suffix.removeprefix(".") for folder in item_folders(WORKSPACE)}
+    assert shipped & set(constants.SHELL_ONLY_PUBLISH) == {"Lakehouse", "Warehouse"}
+    assert deploy.SHELL_ONLY == {
+        "Lakehouse": " (shell only)",
+        "Warehouse": " (shell only, no DDL)",
+    }
     assert "Notebook" not in constants.SHELL_ONLY_PUBLISH
 
 

@@ -214,7 +214,10 @@ SHELL_RUNS = [
     {"activityName": "wh_load_ledger", "status": "Failed"},
     {"activityName": "fail_warehouse", "status": "Failed"},
 ]
-LIMIT = "warehouse published as a shell by fabric-cicd 1.4.0, see ADR 18"
+LIMIT = (
+    "wh_load_ledger failed; fabric-cicd 1.4.0 publishes a Warehouse as a shell"
+    " only (not checked in this run), see ADR 18"
+)
 
 
 def test_a_warehouse_shell_failure_passes_with_the_known_limit(
@@ -227,8 +230,8 @@ def test_a_warehouse_shell_failure_passes_with_the_known_limit(
     assert code == 3
     assert f"run pipeline: known limit Failed, {LIMIT}" in out
     assert (
-        f"activity runs: known limit {LIMIT}: wh_load_ledger Failed, nb_quality"
-        " did not run, nb_bronze_load, nb_silver_merge, nb_gold_build Succeeded"
+        f"activity runs: known limit {LIMIT}; nb_quality did not run;"
+        " nb_bronze_load, nb_silver_merge, nb_gold_build Succeeded"
     ) in out
     assert out[-2:] == [f"known limit: {LIMIT}", "result: passed with known limit"]
     assert fake.deleted
@@ -272,7 +275,14 @@ def test_a_completed_job_with_the_shell_failure_keeps_the_job_step_ok(
     code, out, _, _ = full_run(files, evidence, fake)
     assert code == 3
     assert "run pipeline: ok Completed" in out
-    assert out[-1] == "result: passed with known limit"
+    assert f"activity runs: known limit {LIMIT}" in " ".join(out)
+    assert out[-2:] == [f"known limit: {LIMIT}", "result: passed with known limit"]
+    steps = read_evidence(evidence, "steps.json")
+    assert [s["status"] for s in steps["steps"]][3:5] == ["ok", "known limit"]
+    assert (steps["result"], steps["known_limit"]) == (
+        "passed with known limit",
+        LIMIT,
+    )
 
 
 def test_no_activity_runs_fail_the_run(files: Path, evidence: Path) -> None:

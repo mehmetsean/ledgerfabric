@@ -32,7 +32,7 @@ SECTIONS: dict[str, tuple[str, set[str]]] = {
         {"find_key", "replace_value", "item_type", "item_name"},
     ),
 }
-SHELL_ONLY = ("Warehouse",)
+SHELL_ONLY = {"Lakehouse": " (shell only)", "Warehouse": " (shell only, no DDL)"}
 BINDINGS = (
     "bindings: fabric-cicd replaces the notebook lakehouse and environment ids"
     " itself, so no replace line shows them"
@@ -414,7 +414,7 @@ def plan_lines(root: Path, data: dict[str, Any], environment: str) -> list[str]:
     lines = [f"environment {environment}"]
     for folder in item_folders(root):
         name, kind = folder.stem, folder.suffix.removeprefix(".")
-        note = " (shell only, no DDL)" if kind in SHELL_ONLY else ""
+        note = SHELL_ONLY.get(kind, "")
         lines.append(f"publish {kind} {name}{note}")
     for entry in data.get("find_replace", []):
         folder = target_folder(root, entry)

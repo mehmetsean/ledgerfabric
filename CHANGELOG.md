@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The proof run judges the three lakehouse notebooks on their own and reports the Warehouse step, which fabric-cicd 1.4.0 publishes as a shell only, as a known limit (`result: passed with known limit`, exit code 3); the deploy plan marks the Lakehouse and the Warehouse as shell only and names the notebook bindings.
+
 ## 0.1.0
 
 - Scaffold: pinned stack, license fields, environment tests, local check.
@@ -29,4 +33,3 @@
 - README and docs/benchmark.md say the merge against full reload times come from a commit before the row hash and merge sequence change; the number check reads that from git.
 - docs/warehouse.md and docs/limits.md state that three dimensions are built from open items and keep paid keys, and that `fct_gl_line` holds trial balance rows.
 - docs/spec.md: shorter status line, and the cut or deferred demo page items with their reasons.
-- The proof run judges the three lakehouse notebooks on their own and reports the Warehouse step, which fabric-cicd 1.4.0 publishes as a shell only, as a known limit (`result: passed with known limit`, exit code 3); the deploy plan marks the Warehouse as shell only and names the notebook bindings.
