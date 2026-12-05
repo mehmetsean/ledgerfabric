@@ -4,12 +4,12 @@ ledgerfabric is planned to be one finance ledger flow on synthetic data, laid ou
 
 Status: early build. Built today:
 
-- Twelve items in `workspace/`: a lakehouse, the notebooks `nb_bronze_load`, `nb_silver_merge`, `nb_gold_build`, `nb_stream_events`, `nb_maintenance` and `nb_quality`, the pipeline `pl_ledger_daily`, the Warehouse `wh_ledger`, the Eventhouse `eh_ledger`, the KQL database `kdb_events` and the queryset `qs_events`.
+- Thirteen items in `workspace/`: a lakehouse, the environment `env_ledgerfabric`, the notebooks `nb_bronze_load`, `nb_silver_merge`, `nb_gold_build`, `nb_stream_events`, `nb_maintenance` and `nb_quality`, the pipeline `pl_ledger_daily`, the Warehouse `wh_ledger`, the Eventhouse `eh_ledger`, the KQL database `kdb_events` and the queryset `qs_events`.
 - Lakehouse layer: a seeded monthly batch splitter with planted replayed and amended rows (`ledgerfabric.batches`), the silver MERGE with a schema check and the gold tables (`ledgerfabric.lakehouse`), run through the local shim (`ledgerfabric.shim`).
 - Warehouse layer: DDL for 7 tables in the schema `dw`, the load procedure `dw.usp_load_ledger`, a T-SQL lint and parse (`ledgerfabric.tsql`) and a DuckDB twin of the load SELECT statements (`ledgerfabric.twin`, `warehouse_twin/`). See [docs/warehouse.md](docs/warehouse.md).
 - Real time layer: a seeded event generator and a Spark stream with a watermark and an insert-only MERGE (`ledgerfabric.stream`), a KQL database script and queryset (not run) with a structure check (`ledgerfabric.kql`), and a DuckDB twin of the queryset numbers (`kql_twin/`). See [docs/realtime.md](docs/realtime.md).
 - Deploy as code: `workspace/parameter.yml` for the environments PPE and PROD, a schedule file in `deploy/`, a parameter checker, a dry run plan (`make plan`) and a wrapper around fabric-cicd that is tested against a fake workspace (`ledgerfabric.deploy`). See [docs/deploy.md](docs/deploy.md).
-- Proof script for a real Fabric workspace: a dry run that prints the plan (`make proof-plan`) and a run behind `--execute` that creates a workspace, deploys, uploads the batch files, runs the pipeline, runs the queryset queries and deletes the workspace in a `finally` block (`ledgerfabric.proof`). It is tested only against a fake Fabric service and has never run on Fabric. See [docs/proof.md](docs/proof.md).
+- Proof script for a real Fabric workspace: a dry run that prints the plan (`make proof-plan`) and a run behind `--execute` that creates a workspace, deploys, uploads the batch files, runs the pipeline, reads the row counts of the lakehouse tables from their Delta logs, runs the queryset queries and deletes the workspace in a `finally` block (`ledgerfabric.proof`), and `make proof-files`, which builds the package wheel into a copy of the workspace folder for that run. It is tested only against a fake Fabric service and has never run on Fabric. See [docs/proof.md](docs/proof.md).
 - Pipeline: the validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`.
 - Operations: ten data quality checks run by `nb_quality` as a pipeline step (`ledgerfabric.quality`), and `OPTIMIZE` and `VACUUM` run by `nb_maintenance` (`ledgerfabric.maintenance`). See [docs/operations.md](docs/operations.md).
 - Security files: workspace role assignment and OneLake data access role files for the REST API, with a shape check (`ledgerfabric.security`, `security/`), and row level security SQL (not run).
@@ -44,7 +44,7 @@ Synthetic data, seed 42, 12 months, computed from the CSV files with the Python 
 
 | in the repo | count |
 | --- | --- |
-| items in `workspace/` | 12 |
+| items in `workspace/` | 13 |
 | Warehouse tables | 7 |
 | data quality checks | 10 |
 | T-SQL lint rules | 10 |
@@ -59,7 +59,7 @@ In the recorded run, made while other work ran on the machine, at 12 months the 
 - The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the notebooks run through the shim.
 - On synthetic data (seed 42, 3 months) row counts and totals of the three batch notebooks, and the rows of the stream table, are compared with values read straight from the CSV files.
 - Each quality check passes on that data and fails on a table broken on purpose (`tests/test_quality.py`), and the maintenance notebook is run on small Delta tables (`tests/test_maintenance.py`).
-- The notebooks have not run on Fabric. Every notebook in `workspace/` imports the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
+- The notebooks have not run on Fabric. Every notebook in `workspace/` binds the lakehouse `ledger` and the environment `env_ledgerfabric` in its first metadata block, and the item checker requires both ([docs/adr/0017-notebook-bindings.md](docs/adr/0017-notebook-bindings.md)). The environment gets the `ledgerfabric` wheel only in the copy that `make proof-files` builds, and no environment has been published on Fabric.
 - The Warehouse files have not run on Fabric or on any T-SQL engine. The tests lint and parse every `.sql` file and run the SELECT statements of the load procedure in DuckDB on the gold tables: the fact results equal gold, and the dimension results equal values derived in Python.
 - No KQL has run on any engine. The tests check the structure of the KQL files and compare the DuckDB twin of the queryset numbers with sums read from the CSV file.
 - The merge against full reload equality check runs in the tests (3 months) and by hand with `.venv/bin/python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ or a compared table is empty.
@@ -88,6 +88,7 @@ In the recorded run, made while other work ran on the machine, at 12 months the 
 - Pipeline schedule on Microsoft Fabric: not run
 - Pipeline on Microsoft Fabric: not run
 - Notebooks on Microsoft Fabric: not run
+- Environment with the package wheel on Microsoft Fabric: not run
 - Warehouse DDL on a Fabric Warehouse: not run
 - dw.usp_load_ledger execution: not run
 - DatabaseSchema.kql commands: not run
@@ -107,6 +108,7 @@ The same list is on the demo pages, as a table. The pipeline definition is descr
 4. Print the deploy plan for both environments: `make plan`
 5. Run the planted failure and write `docs/demo/failure.html`: `make demo-fail` (it passes when the run exits with 1)
 6. Print the plan of the proof script, which sends nothing: `make proof-plan`
+7. Build the wheel and the folders a real proof run deploys and uploads into `out/` (needs uv): `make proof-files`
 
 The demo pages load nothing from outside and leave out run times, so `make demo` does not change the committed pages. `tests/test_report.py` checks the committed pages for outside links and local paths. A browser check is not part of this repo.
 
@@ -140,7 +142,7 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 - DuckDB is another dialect than the Fabric Warehouse. See the limits in [docs/warehouse.md](docs/warehouse.md) and the decisions in [docs/adr/0004-gold-in-lakehouse.md](docs/adr/0004-gold-in-lakehouse.md), [docs/adr/0005-warehouse-business-keys.md](docs/adr/0005-warehouse-business-keys.md) and [docs/adr/0006-local-tsql-strategy.md](docs/adr/0006-local-tsql-strategy.md).
 - The open item facts `fct_ap_open` and `fct_ar_open` are reloaded in full, not by period, because they have no period column.
 - The bronze file hash and period scoped gold from the spec are not built.
-- The proof script has never run on Microsoft Fabric. Its request shapes are read from Microsoft Learn pages or not confirmed at all, the row counts through the SQL endpoint are not coded, and the notebooks are expected to fail on Fabric because no environment with the `ledgerfabric` package is attached. See [docs/proof.md](docs/proof.md).
+- The proof script has never run on Microsoft Fabric, so no run has passed the pipeline step there. Its request shapes are read from Microsoft Learn pages or not confirmed at all. The environment format and whether a Fabric runtime can install the wheel are not checked: the wheel asks for the Python version and pins the pyspark version of the local stack. See [docs/proof.md](docs/proof.md).
 - Ties: the row hash breaks ties only inside one batch (the higher hash is kept). Across batches a higher sequence number with different content always wins, whatever the hash. Two loads with the same sequence number and different content keep the row loaded first. The baseline breaks ties inside a batch the same way. The hash input writes each column as its length, a colon and its text, or `-` for null, so a value that holds a separator or a null cannot look like another row (`tests/test_lakehouse.py::test_a_separator_or_null_gives_another_hash`).
 - In silver (`ledgerfabric.lakehouse`), values are checked by their types, and the key and the dates also by their form. An amount such as `12.5` or `12.5x` makes the cast fail and the merge of that table writes nothing (`tests/test_lakehouse.py::test_merge_rejects_a_malformed_amount`).
 - In `ledgerfabric.lakehouse`, an empty field is read as null and the merge stores it, also over a good value (`tests/test_lakehouse.py::test_an_empty_field_replaces_a_good_value_with_null`).

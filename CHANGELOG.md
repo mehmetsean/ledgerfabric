@@ -20,3 +20,7 @@
 - Third-party notices list the packages the dependencies need, the downloaded jars and the CI tools.
 - The benchmark scripts refuse a `--work` folder they cannot write, `benchmarks/run.py` says when its data folder is already used, and the demo reports an `--out` path it cannot write in an error line; the number check sees number words next to an underscore or a digit and refuses merge or full reload times below 1 second.
 - Proof script for a real Fabric workspace (`python -m ledgerfabric.proof`, `make proof-plan`): a dry run plan and a run behind `--execute`, tested against a fake Fabric service only; never run on Fabric.
+- Every notebook binds the lakehouse `ledger` and the new environment `env_ledgerfabric` in its first metadata block, the item checker reports a notebook without these bindings, and the notebooks read the table spec from `/lakehouse/default/Files`.
+- `make proof-files` builds the package wheel into a copy of the workspace folder and the batch files for a proof run; the proof run reads row counts from the Delta logs through OneLake and passes the batch id when it starts the pipeline. Never run on Fabric.
+- The bronze load replaces the rows of its batch on a rerun instead of adding them again.
+- The pipeline passes its trigger time to the notebooks, and with an empty `batch_id` (the new default) they load the batch named after the trigger day.
