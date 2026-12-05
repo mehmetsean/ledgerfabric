@@ -1,13 +1,13 @@
 # ledgerfabric
 
-ledgerfabric is one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git. Every part that can be checked on a laptop is checked there, and every part that cannot is written, linted and marked "not run". Nothing has run on Microsoft Fabric. Check it with `make setup` and `make all`.
+ledgerfabric is one finance ledger flow on synthetic data, laid out the way Microsoft Fabric stores items in Git. Parts that run on a laptop are checked by `make all`. Parts that do not run there are marked "not run". Nothing has run on Microsoft Fabric.
 
 ## What this shows
 
 - A lakehouse in PySpark and Delta: bronze, silver with an incremental MERGE, and gold tables, compared with a full reload baseline on synthetic data (`tests/test_lakehouse.py`, `tests/test_properties.py`, `tests/test_benchmark.py`, [docs/benchmark.md](docs/benchmark.md)).
-- A Fabric Warehouse layer in T-SQL that is linted, parsed and run as a DuckDB twin, and a pipeline JSON with a failure path that a local interpreter runs (`make demo`, `make demo-fail`).
-- A Spark stream with a watermark, KQL files with a structure check, quality checks, maintenance, role files and deploy as code with fabric-cicd, tested against a fake workspace (`make plan`).
-- A plain line between what ran locally and what did not run, in a list that the tests compare with the demo pages.
+- A Fabric Warehouse layer in T-SQL that is linted, parsed and run as a DuckDB twin (`tests/test_warehouse.py`, `tests/test_tsql.py`), and a pipeline JSON with a failure path that a local interpreter runs (`tests/test_pipeline.py`, `tests/test_local_run.py`, `make demo-fail`).
+- A Spark stream with a watermark (`tests/test_stream.py`), KQL files with a structure check (`tests/test_kql.py`), quality checks (`tests/test_quality.py`), maintenance (`tests/test_maintenance.py`), role files (`tests/test_security.py`) and deploy as code with fabric-cicd, tested against a fake workspace (`tests/test_deploy.py`).
+- A list of what ran locally and what did not run, which `tests/test_report.py` compares with the demo pages: [docs/status.md](docs/status.md).
 
 ## Data flow
 
@@ -26,7 +26,7 @@ flowchart LR
   events -.->|not run| kdb_events[kdb_events and qs_events: KQL]
 ```
 
-Every failing step of `pl_ledger_daily` leads to a `Fail` activity. The stream and the KQL items are not steps of the pipeline.
+Each step of `pl_ledger_daily` that fails leads to a `Fail` activity: `tests/test_pipeline.py::test_task_without_failure_path` shows the validator refuses a step that has none, and `tests/test_pipeline.py::test_repo_pipeline_is_valid_and_ordered` validates the shipped pipeline. The stream and the KQL items are not steps of the pipeline.
 
 ## What is built
 
@@ -82,50 +82,14 @@ These times come from the code of commit 794db32, before the row hash and the me
 
 ## What ran locally
 
-- Nothing has run on Microsoft Fabric.
-- On a local machine (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check, the number check and the tests, through `make all`.
-- The tests include a Delta write and MERGE on the pinned stack, the item folder checker on the items in `workspace/`, and the notebooks run through the shim.
+- On a local machine (Python 3.13, JDK 21, Spark in local mode): ruff, mypy in strict mode, the dash check, the number check and the tests, through `make all`. The tests include a Delta write and MERGE on the pinned stack, the item folder checker and the notebooks run through the shim.
 - On synthetic data (seed 42, 3 months) row counts and totals of the three batch notebooks, and the rows of the stream table, are compared with values read straight from the CSV files.
-- Each quality check passes on that data and fails on a table broken on purpose (`tests/test_quality.py`), and the maintenance notebook is run on small Delta tables (`tests/test_maintenance.py`).
 - The notebooks have not run on Fabric. Every notebook in `workspace/` imports the `ledgerfabric` package, and a Fabric environment with it attached is not tried.
-- The Warehouse files have not run on Fabric or on any T-SQL engine. The tests lint and parse every `.sql` file and run the SELECT statements of the load procedure in DuckDB on the gold tables: the fact results equal gold, and the dimension results equal values derived in Python.
-- No KQL has run on any engine. The tests check the structure of the KQL files and compare the DuckDB twin of the queryset numbers with sums read from the CSV file.
+- The Warehouse files have not run on any T-SQL engine. The tests run the SELECT statements of the load procedure in DuckDB on the gold tables: the fact results equal gold, and the dimension results equal values derived in Python.
+- No KQL has run on any engine. The DuckDB twin of the queryset numbers is compared with sums read from the CSV file.
 - The merge against full reload equality check runs in the tests (3 months) and by hand with `.venv/bin/python benchmarks/run.py --months 12 --equality-only`, which exits 1 if silver or gold differ or a compared table is empty.
 
-## Ran locally and not run
-
-- Item folder checker on workspace/: ran locally
-- Pipeline JSON validator: ran locally
-- Pipeline interpreter with the failure path: ran locally
-- Bronze, silver and gold notebooks in local Spark: ran locally
-- T-SQL lint and parse of the Warehouse files: ran locally
-- DuckDB twin of the Warehouse load selects: ran locally
-- Event stream into a Delta table in local Spark: ran locally
-- Structure check of the Eventhouse, KQL database and queryset: ran locally
-- DuckDB twin of the queryset numbers: ran locally
-- Data quality notebook in local Spark: ran locally
-- OPTIMIZE and VACUUM on local Delta tables: ran locally
-- T-SQL lint of the row level security SQL: ran locally
-- Shape check of the role assignment and data access role files: ran locally
-- Summary script over local run records: ran locally
-- Parameter file checker, schedule file checker and deploy plan: ran locally
-- fabric-cicd wrapper against a fake workspace: ran locally
-- Proof script dry run and runs against a fake Fabric service: ran locally
-- Deploy with fabric-cicd to a workspace: not run
-- Proof run on Microsoft Fabric: not run
-- Pipeline schedule on Microsoft Fabric: not run
-- Pipeline on Microsoft Fabric: not run
-- Notebooks on Microsoft Fabric: not run
-- Warehouse DDL on a Fabric Warehouse: not run
-- dw.usp_load_ledger execution: not run
-- DatabaseSchema.kql commands: not run
-- Queryset KQL queries: not run
-- Event ingestion into an Eventhouse: not run
-- Row level security on a Fabric Warehouse: not run
-- Workspace role assignment requests: not run
-- OneLake data access roles request: not run
-
-The same list is on the demo pages, as a table. The pipeline definition is described in [docs/pipeline.md](docs/pipeline.md), the Warehouse layer in [docs/warehouse.md](docs/warehouse.md), the real time layer in [docs/realtime.md](docs/realtime.md) and the operations files in [docs/operations.md](docs/operations.md). The stream is not a step of the pipeline or of `make demo`.
+Every part, with "ran locally" or "not run", is listed in [docs/status.md](docs/status.md). The layers are described in [docs/pipeline.md](docs/pipeline.md), [docs/warehouse.md](docs/warehouse.md), [docs/realtime.md](docs/realtime.md) and [docs/operations.md](docs/operations.md).
 
 ## Check it yourself
 
@@ -140,9 +104,9 @@ You need [uv](https://docs.astral.sh/uv/) on the PATH, because `make setup` make
 
 The demo pages load nothing from outside and leave out run times, so `make demo` does not change the committed pages. `tests/test_report.py` checks the committed pages for outside links and local paths. A browser check is not part of this repo.
 
-CI on GitHub Actions runs ruff, mypy, the dash check and the tests on pull requests and on pushes to main. The tests also run the number check on README.md, docs/limits.md and docs/benchmark.md.
+CI on GitHub Actions runs ruff check, ruff format --check, mypy --strict, the dash check and the tests on pull requests and on pushes to main. The tests also run the number check on README.md, docs/limits.md and docs/benchmark.md.
 
-To check merge against full reload on 12 months of synthetic data: `.venv/bin/python benchmarks/run.py --months 12 --equality-only`. Without `--equality-only` it prints a timing table. The recorded runs are in [docs/benchmark.md](docs/benchmark.md).
+To check merge against full reload on 12 months of synthetic data: `.venv/bin/python benchmarks/run.py --months 12 --equality-only`. Without `--equality-only` it prints a timing table.
 
 To keep the records of a local run and sum them up:
 
@@ -158,12 +122,12 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 
 ## Limits
 
-- Nothing has run on Microsoft Fabric. The Warehouse files have not run on any T-SQL engine, and no KQL has run on any engine.
+- The Warehouse files have not run on any T-SQL engine, and no KQL has run on any engine. Check: the "not run" rows in [docs/status.md](docs/status.md), which `.venv/bin/pytest tests/test_report.py --no-cov` compares with the demo pages.
 - The proof script has never run on Microsoft Fabric. Its request shapes are read from Microsoft Learn pages or not confirmed at all, the row counts through the SQL endpoint are not coded, and the notebooks are expected to fail on Fabric because no environment with the `ledgerfabric` package is attached. See [docs/proof.md](docs/proof.md).
-- `dim_vendor`, `dim_customer` and `dim_date` are built from open items only, and `fct_gl_line` holds trial balance rows, not journal lines. See [docs/warehouse.md](docs/warehouse.md).
-- The timing record was made on one machine while other work ran on it, so it says little about other machines and nothing about Microsoft Fabric. See [docs/benchmark.md](docs/benchmark.md).
-- All data is synthetic. See [DATA.md](DATA.md).
-- The detailed limits are in [docs/limits.md](docs/limits.md).
+- `dim_vendor`, `dim_customer` and `dim_date` are read from the open item gold tables, and the load deletes no dimension row, so they keep keys whose invoices are paid. `fct_gl_line` holds trial balance rows, not journal lines. See [docs/warehouse.md](docs/warehouse.md#grain-notes). Check: `.venv/bin/pytest tests/test_docs.py -k grain --no-cov`.
+- The timing record was made on one machine while other work ran on it, so it says little about other machines and nothing about Microsoft Fabric. Check: `make numbers` compares the timing text with [benchmarks/measured.json](benchmarks/measured.json).
+- All data is synthetic. Check: [DATA.md](DATA.md) names the generator and its pinned commit, and `tests/test_env.py` compares that pin with pyproject.toml.
+- The detailed limits are in [docs/limits.md](docs/limits.md). Check: `make all` runs every test named there, and `tests/test_docs.py` fails if a named test does not exist.
 
 Decision support only. Not legal, tax, accounting or assurance advice. No guarantee of compliance.
 
