@@ -91,7 +91,7 @@ EXEMPT: dict[str, dict[str, str]] = {
         "published as a shell only by fabric-cicd 1.4.0": (
             "version pin, tests/test_docs.py; shell list, tests/test_deploy.py"
         ),
-        "`result: passed with known limit`, exit code 3": (
+        "`result: unverified: known limit`, exit code 3": (
             "exit code, tests/test_proof_run.py"
         ),
     },

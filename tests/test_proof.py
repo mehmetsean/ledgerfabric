@@ -67,7 +67,8 @@ PLAN = [
     " <batch_id>, poll for up to 60 minutes, read the activity runs;"
     " wh_load_ledger is expected to fail because fabric-cicd 1.4.0 publishes"
     " the Warehouse as a shell only (ADR 18), so the best expected result is"
-    " passed with known limit, exit code 3",
+    " unverified: known limit, exit code 3; the cause of that failure is not"
+    " checked",
     "5 row counts from the Delta logs of the lakehouse tables through OneLake:"
     " bronze and silver against batches/<batch_id>/, gold tables must exist",
     "6 run the 3 queries of qs_events on kdb_events and expect 1, 0 and 0 rows (no"

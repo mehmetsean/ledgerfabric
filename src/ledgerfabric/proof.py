@@ -46,6 +46,7 @@ from ledgerfabric.proof_steps import (
     MAX_TOTAL_BYTES,
     PREFIX,
     SHELL_LIMIT,
+    SHELL_SHORT,
     activity_runs,
     check_proof_name,
     create_workspace,
@@ -98,7 +99,8 @@ STEPS = (
     "delete workspace",
     "write evidence",
 )
-EXIT_CODES = {"passed": 0, "failed": 1, "passed with known limit": 3}
+UNVERIFIED = "unverified: known limit"
+EXIT_CODES = {"passed": 0, "failed": 1, UNVERIFIED: 3}
 COUNTS = "row counts from the Delta logs of the lakehouse tables through OneLake"
 NOTICE = (
     "Synthetic data. All rights reserved by Mehmet Tuzunkan. You may view this "
@@ -286,7 +288,7 @@ class Run:
         if found == {"ok"}:
             return "passed"
         if found == {"ok", LIMIT}:
-            return "passed with known limit"
+            return UNVERIFIED
         return "failed"
 
 
@@ -337,7 +339,7 @@ def run_steps(ctx: Context, run: Run, setup: Setup, api: Api) -> None:
         verdict, detail = runs_verdict(run.runs)
         run.mark(current, verdict, detail)
         if verdict == LIMIT and status == "Failed":
-            run.mark("run pipeline", LIMIT, f"{status}, {SHELL_LIMIT}")
+            run.mark("run pipeline", LIMIT, f"{status}, {SHELL_SHORT}")
         current = "row counts"
         try:
             run.counts = row_counts(ctx, run.space, lakehouse, setup.expected)
@@ -415,7 +417,7 @@ def finish(ctx: Context, run: Run, setup: Setup) -> None:
         run.mark("write evidence", "failed", str(error))
     for step in run.steps.values():
         say(ctx.out, f"{step.name}: {step.status} {clean(step.detail, 200)}".rstrip())
-    if run.result() == "passed with known limit":
+    if run.result() == UNVERIFIED:
         say(ctx.out, f"known limit: {SHELL_LIMIT}")
     say(ctx.out, f"result: {run.result()}")
     if stopped is not None:
@@ -426,8 +428,9 @@ def as_json(value: object) -> str:
     return json.dumps({"notice": NOTICE, "data": value}, indent=2) + "\n"
 
 
-def error_code_of(value: object) -> object:
-    return value.get("errorCode") if isinstance(value, dict) else None
+def error_text(value: object, key: str, limit: int) -> str | None:
+    found = value.get(key) if isinstance(value, dict) else None
+    return clean(found, limit) if isinstance(found, str) else None
 
 
 def job_record(job: dict[str, Any] | None) -> object:
@@ -435,7 +438,7 @@ def job_record(job: dict[str, Any] | None) -> object:
         return None
     keys = ("id", "status", "startTimeUtc", "endTimeUtc")
     kept = {key: job.get(key) for key in keys}
-    kept["errorCode"] = error_code_of(job.get("failureReason"))
+    kept["errorCode"] = error_text(job.get("failureReason"), "errorCode", 80)
     return kept
 
 
@@ -446,7 +449,8 @@ def runs_record(runs: list[dict[str, Any]] | None) -> object:
         {
             "activityName": run["activityName"],
             "status": run["status"],
-            "errorCode": error_code_of(run.get("error")),
+            "errorCode": error_text(run.get("error"), "errorCode", 80),
+            "errorMessage": error_text(run.get("error"), "message", 300),
         }
         for run in runs
     ]
@@ -455,7 +459,7 @@ def runs_record(runs: list[dict[str, Any]] | None) -> object:
 def evidence_files(run: Run) -> dict[str, str]:
     steps = [vars(step) for step in run.steps.values() if step.name in STEPS[:-1]]
     result = run.result(STEPS[:-1])
-    limit = SHELL_LIMIT if result == "passed with known limit" else None
+    limit = SHELL_LIMIT if result == UNVERIFIED else None
     lines = [NOTICE, "Screenshots to take by hand during the run:"]
     lines += [f"[ ] {item}" for item in SCREENSHOTS]
     return {
@@ -498,7 +502,8 @@ def plan_lines(root: Path, environment: str) -> list[str]:
         f" <batch_id>, poll for up to {int(JOB_DEADLINE // 60)} minutes, read the"
         " activity runs; wh_load_ledger is expected to fail because fabric-cicd"
         " 1.4.0 publishes the Warehouse as a shell only (ADR 18), so the best"
-        " expected result is passed with known limit, exit code 3",
+        " expected result is unverified: known limit, exit code 3; the cause of"
+        " that failure is not checked",
         f"5 {COUNTS}: bronze and silver against batches/<batch_id>/,"
         " gold tables must exist",
         f"6 run the {len(queries)} queries of {QUERYSET} on {DATABASE} and expect"

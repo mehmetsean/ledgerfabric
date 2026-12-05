@@ -366,8 +366,7 @@ SHELL = {
     "fail_warehouse": "Failed",
 }
 SHELL_TEXT = (
-    "wh_load_ledger failed; fabric-cicd 1.4.0 publishes a Warehouse as a shell"
-    " only (not checked in this run), see ADR 18; nb_quality did not run;"
+    "wh_load_ledger failed, cause not checked, see ADR 18; nb_quality did not run;"
     " nb_bronze_load, nb_silver_merge, nb_gold_build Succeeded"
 )
 SKIPPED_FAILS = {
@@ -417,8 +416,9 @@ def test_a_warehouse_shell_failure_is_the_known_limit(
 
 def test_the_shell_text_names_the_adr_and_the_version() -> None:
     assert SHELL_LIMIT == (
-        "wh_load_ledger failed; fabric-cicd 1.4.0 publishes a Warehouse as a shell"
-        " only (not checked in this run), see ADR 18"
+        "wh_load_ledger failed and its cause is not checked; fabric-cicd 1.4.0"
+        " publishes a Warehouse as a shell only, see ADR 18 and the error in"
+        " activity_runs.json"
     )
 
 

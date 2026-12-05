@@ -143,7 +143,12 @@ def test_a_full_run_against_the_fake_passes_and_cleans_up(
         "errorCode": None,
     }
     assert read_evidence(evidence, "activity_runs.json") == [
-        {"activityName": name, "status": "Succeeded", "errorCode": None}
+        {
+            "activityName": name,
+            "status": "Succeeded",
+            "errorCode": None,
+            "errorMessage": None,
+        }
         for name in [
             "nb_bronze_load",
             "nb_silver_merge",
@@ -215,12 +220,13 @@ SHELL_RUNS = [
     {"activityName": "fail_warehouse", "status": "Failed"},
 ]
 LIMIT = (
-    "wh_load_ledger failed; fabric-cicd 1.4.0 publishes a Warehouse as a shell"
-    " only (not checked in this run), see ADR 18"
+    "wh_load_ledger failed and its cause is not checked; fabric-cicd 1.4.0"
+    " publishes a Warehouse as a shell only, see ADR 18 and the error in"
+    " activity_runs.json"
 )
 
 
-def test_a_warehouse_shell_failure_passes_with_the_known_limit(
+def test_a_warehouse_shell_failure_ends_unverified_with_the_known_limit(
     files: Path, evidence: Path
 ) -> None:
     fake = FakeFabric()
@@ -228,17 +234,56 @@ def test_a_warehouse_shell_failure_passes_with_the_known_limit(
     fake.runs = SHELL_RUNS
     code, out, fake, _ = full_run(files, evidence, fake)
     assert code == 3
-    assert f"run pipeline: known limit Failed, {LIMIT}" in out
     assert (
-        f"activity runs: known limit {LIMIT}; nb_quality did not run;"
-        " nb_bronze_load, nb_silver_merge, nb_gold_build Succeeded"
+        "run pipeline: known limit Failed, wh_load_ledger failed, cause not"
+        " checked, see ADR 18"
     ) in out
-    assert out[-2:] == [f"known limit: {LIMIT}", "result: passed with known limit"]
+    assert (
+        "activity runs: known limit wh_load_ledger failed, cause not checked, see"
+        " ADR 18; nb_quality did not run; nb_bronze_load, nb_silver_merge,"
+        " nb_gold_build Succeeded"
+    ) in out
+    assert out[-2:] == [f"known limit: {LIMIT}", "result: unverified: known limit"]
     assert fake.deleted
     steps = read_evidence(evidence, "steps.json")
-    assert steps["result"] == "passed with known limit"
+    assert steps["result"] == "unverified: known limit"
     assert steps["known_limit"] == LIMIT
     assert [s["status"] for s in steps["steps"]][3:5] == ["known limit", "known limit"]
+
+
+def test_the_warehouse_error_is_kept_cleaned_in_the_evidence(
+    files: Path, evidence: Path
+) -> None:
+    fake = FakeFabric()
+    fake.statuses = ["Failed"]
+    long = "x" * 400
+    fake.runs = [
+        *SHELL_RUNS[:3],
+        {
+            "activityName": "wh_load_ledger",
+            "status": "Failed",
+            "error": {"errorCode": "2402\n", "message": "Invalid object\x1bname"},
+        },
+        {
+            "activityName": "fail_warehouse",
+            "status": "Failed",
+            "error": {"errorCode": 7, "message": long},
+        },
+        {"activityName": "fail_gold", "status": "Skipped", "error": "odd"},
+    ]
+    code, out, _, _ = full_run(files, evidence, fake)
+    assert code == 3
+    assert out[-1] == "result: unverified: known limit"
+    kept = read_evidence(evidence, "activity_runs.json")
+    assert kept[3] == {
+        "activityName": "wh_load_ledger",
+        "status": "Failed",
+        "errorCode": "2402\\x0a",
+        "errorMessage": "Invalid object\\x1bname",
+    }
+    assert kept[4]["errorCode"] is None
+    assert kept[4]["errorMessage"] == "x" * 300 + "..."
+    assert (kept[5]["errorCode"], kept[5]["errorMessage"]) == (None, None)
 
 
 def test_a_shell_failure_with_a_failed_later_step_still_fails(
@@ -275,12 +320,12 @@ def test_a_completed_job_with_the_shell_failure_keeps_the_job_step_ok(
     code, out, _, _ = full_run(files, evidence, fake)
     assert code == 3
     assert "run pipeline: ok Completed" in out
-    assert f"activity runs: known limit {LIMIT}" in " ".join(out)
-    assert out[-2:] == [f"known limit: {LIMIT}", "result: passed with known limit"]
+    assert any(line.startswith("activity runs: known limit wh_load") for line in out)
+    assert out[-2:] == [f"known limit: {LIMIT}", "result: unverified: known limit"]
     steps = read_evidence(evidence, "steps.json")
     assert [s["status"] for s in steps["steps"]][3:5] == ["ok", "known limit"]
     assert (steps["result"], steps["known_limit"]) == (
-        "passed with known limit",
+        "unverified: known limit",
         LIMIT,
     )
 

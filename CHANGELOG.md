@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The proof run judges the three lakehouse notebooks on their own and reports the Warehouse step, which fabric-cicd 1.4.0 publishes as a shell only, as a known limit (`result: passed with known limit`, exit code 3); the deploy plan marks the Lakehouse and the Warehouse as shell only and names the notebook bindings.
+- The proof run judges the three lakehouse notebooks on their own and reports the Warehouse step, which fabric-cicd 1.4.0 publishes as a shell only, as a known limit (`result: unverified: known limit`, exit code 3, the failure cause not checked, its error code and message kept in the evidence); the deploy plan marks the Lakehouse and the Warehouse as shell only and names the notebook bindings.
 
 ## 0.1.0
 
