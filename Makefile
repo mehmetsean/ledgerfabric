@@ -1,6 +1,6 @@
 VENV ?= .venv
 
-.PHONY: setup lint types dashes numbers test all demo demo-fail plan proof-plan
+.PHONY: setup lint types dashes numbers test all demo demo-fail plan proof-plan proof-files
 
 setup:
 	uv venv --clear --python 3.13 "$(VENV)"
@@ -34,3 +34,7 @@ plan:
 
 proof-plan:
 	. "$(VENV)/bin/activate" && python -m ledgerfabric.proof
+
+proof-files:
+	uv build --wheel --out-dir out/proof-wheel
+	. "$(VENV)/bin/activate" && python -m ledgerfabric.proof_build --wheel-dir out/proof-wheel --out out

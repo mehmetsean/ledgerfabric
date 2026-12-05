@@ -34,6 +34,7 @@ from ledgerfabric.proof_http import (
     ProofError,
     Tokens,
     Transport,
+    say,
 )
 from ledgerfabric.proof_steps import (
     DATABASE,
@@ -277,15 +278,6 @@ class Run:
 
     def passed(self) -> bool:
         return all(s.status in ("ok", "not coded") for s in self.steps.values())
-
-
-def say(out: TextIO, line: str) -> None:
-    try:
-        print(line, file=out, flush=True)
-    except UnicodeEncodeError:
-        say(out, line.encode("ascii", "backslashreplace").decode("ascii"))
-    except (OSError, ValueError):
-        pass
 
 
 @dataclass

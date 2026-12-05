@@ -3,13 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from ledgerfabric.proof import (
-    NOTICE,
-    SCREENSHOTS,
-    main,
-    say,
-)
-from ledgerfabric.proof_http import ProofError, Reply, Request
+from ledgerfabric.proof import NOTICE, SCREENSHOTS, main
+from ledgerfabric.proof_http import ProofError, Reply, Request, say
 from proof_tools import (
     API,
     BATCH,
