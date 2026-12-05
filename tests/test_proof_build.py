@@ -1,19 +1,25 @@
+import base64
 import builtins
+import hashlib
 import io
 import re
 import runpy
 import sys
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
+from ledgerfabric import __version__
 from ledgerfabric.items import check_workspace
 from ledgerfabric.proof_build import (
     ENVIRONMENT,
     LIBRARIES,
     WHEEL,
     BuildError,
+    fabric_wheel,
     main,
     synthbiz_writer,
     wheel_problem,
@@ -24,10 +30,42 @@ BATCH = "batch_001_2025-01"
 TABLES = ["ap_invoices", "ap_payments", "ar_invoices", "ar_receipts", "journal_lines"]
 
 
+INFO = f"ledgerfabric-{__version__}.dist-info"
+REQUIRES = [
+    "Requires-Dist: delta-spark==4.1.0",
+    "Requires-Dist: duckdb==2.0.1",
+    "Requires-Dist: py4j==0.10.9.9",
+    "Requires-Dist: pyspark==4.1.0",
+    "Requires-Dist: sqlglot==30.35.0",
+    'Requires-Dist: fabric-cicd==1.4.0; extra == "deploy"',
+]
+HEAD = ["Metadata-Version: 2.4", "Name: ledgerfabric", f"Version: {__version__}"]
+
+
+def hashed(data: bytes) -> str:
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode()
+    return f"sha256={digest.rstrip('=')},{len(data)}"
+
+
+def make_wheel(path: Path, requires: list[str] = REQUIRES) -> None:
+    body = "README text\nRequires-Dist: pyspark==4.1.0 in the text\n"
+    meta = ("\n".join([*HEAD, *requires]) + "\n\n" + body).encode()
+    code = b"VALUE = 1\n"
+    record = (
+        f"ledgerfabric/x.py,{hashed(code)}\n"
+        f"{INFO}/METADATA,{hashed(meta)}\n"
+        f"{INFO}/RECORD,,\n"
+    ).encode()
+    with zipfile.ZipFile(path, "w") as wheel:
+        wheel.writestr("ledgerfabric/x.py", code)
+        wheel.writestr(f"{INFO}/METADATA", meta)
+        wheel.writestr(f"{INFO}/RECORD", record)
+
+
 def wheel_dir(tmp_path: Path) -> Path:
     folder = tmp_path / "wheels"
     folder.mkdir()
-    (folder / WHEEL).write_bytes(b"PK fake wheel")
+    make_wheel(folder / WHEEL)
     return folder
 
 
@@ -53,7 +91,10 @@ def test_the_build_writes_the_workspace_copy_and_the_files(tmp_path: Path) -> No
     space = out / "proof-workspace"
     assert check_workspace(space) == []
     assert wheel_problem(space) is None
-    assert (space / ENVIRONMENT / LIBRARIES / WHEEL).read_bytes() == b"PK fake wheel"
+    with zipfile.ZipFile(space / ENVIRONMENT / LIBRARIES / WHEEL) as wheel:
+        meta = wheel.read(f"{INFO}/METADATA").decode()
+    assert "Requires-Dist: sqlglot==30.35.0" in meta.splitlines()
+    assert "Requires-Dist: pyspark==4.1.0" not in meta.split("\n\n")[0]
     assert not (ROOT / "workspace" / ENVIRONMENT / "Libraries").exists()
     assert (out / "deploy" / "pl_ledger_daily.schedule.json").is_file()
     files = out / "proof-files"
@@ -227,3 +268,98 @@ def test_the_gitignore_keeps_wheels_out() -> None:
     lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
     assert "*.whl" in lines
     assert "/out/" in lines
+
+
+def test_the_fabric_wheel_drops_only_the_spark_stack(tmp_path: Path) -> None:
+    source, target = tmp_path / "in.whl", tmp_path / "out.whl"
+    make_wheel(source)
+    fabric_wheel(source, target)
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(target) as new:
+        assert new.namelist() == old.namelist()
+        assert new.read("ledgerfabric/x.py") == old.read("ledgerfabric/x.py")
+        meta = new.read(f"{INFO}/METADATA")
+        record = new.read(f"{INFO}/RECORD").decode()
+    assert meta.decode() == (
+        "Metadata-Version: 2.4\nName: ledgerfabric\n"
+        f"Version: {__version__}\n"
+        "Requires-Dist: duckdb==2.0.1\n"
+        "Requires-Dist: sqlglot==30.35.0\n"
+        'Requires-Dist: fabric-cicd==1.4.0; extra == "deploy"\n'
+        "\nREADME text\nRequires-Dist: pyspark==4.1.0 in the text\n"
+    )
+    assert record.splitlines() == [
+        f"ledgerfabric/x.py,{hashed(b'VALUE = 1' + bytes([10]))}",
+        f"{INFO}/METADATA,{hashed(meta)}",
+        f"{INFO}/RECORD,,",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("requires", "message"),
+    [
+        (REQUIRES[1:], f"{WHEEL} does not require delta-spark"),
+        ([], f"{WHEEL} does not require delta-spark, py4j, pyspark"),
+        (
+            [
+                "Requires-Dist: Delta_Spark==4.1.0",
+                "Requires-Dist: PY4J",
+                "Requires-Dist: pyspark",
+            ],
+            "",
+        ),
+    ],
+)
+def test_the_fabric_wheel_needs_all_three_requirements(
+    tmp_path: Path, requires: list[str], message: str
+) -> None:
+    source, target = tmp_path / "in.whl", tmp_path / "out.whl"
+    make_wheel(source, requires)
+    if not message:
+        fabric_wheel(source, target)
+        with zipfile.ZipFile(target) as new:
+            text = new.read(f"{INFO}/METADATA").decode()
+            assert text.count("Requires-Dist") == 1
+        return
+    with pytest.raises(BuildError, match=re.escape(message)):
+        fabric_wheel(source, target)
+    assert not target.exists()
+
+
+def test_a_broken_wheel_is_one_clean_error(tmp_path: Path) -> None:
+    source, target = tmp_path / "in.whl", tmp_path / "out.whl"
+    source.write_bytes(b"PK not a zip")
+    with pytest.raises(BuildError, match=re.escape(f"{WHEEL} is not a readable wheel")):
+        fabric_wheel(source, target)
+    with zipfile.ZipFile(source, "w") as wheel:
+        wheel.writestr("x.py", b"")
+    message = f"{WHEEL} has no {INFO}/METADATA or {INFO}/RECORD"
+    with pytest.raises(BuildError, match=re.escape(message)):
+        fabric_wheel(source, target)
+    with zipfile.ZipFile(source, "w") as wheel:
+        wheel.writestr(f"{INFO}/METADATA", bytes([255]))
+        wheel.writestr(f"{INFO}/RECORD", b"")
+    with pytest.raises(BuildError, match=re.escape(f"{WHEEL} metadata is not UTF-8")):
+        fabric_wheel(source, target)
+
+
+def test_a_wheel_that_is_not_a_zip_stops_the_build(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    (wheels / WHEEL).write_bytes(b"PK fake")
+    argv = ["--wheel-dir", str(wheels), "--out", str(out)]
+    argv += ["--workspace", str(ROOT / "workspace")]
+    shown = io.StringIO()
+    assert main(argv, synthbiz_writer, shown) == 1
+    assert shown.getvalue() == f"proof build failed: {WHEEL} is not a readable wheel\n"
+
+
+def test_the_environment_asks_for_runtime_2_and_names_no_pool() -> None:
+    folder = ROOT / "workspace" / ENVIRONMENT / "Setting"
+    data = yaml.safe_load((folder / "Sparkcompute.yml").read_text(encoding="utf-8"))
+    assert data["runtime_version"] == "2.0"
+    assert "instance_pool_id" not in data
+    assert data["spark_conf"] == {"spark.sql.ansi.enabled": "true"}
+    page = (ROOT / "docs" / "proof.md").read_text(encoding="utf-8")
+    assert "(`runtime_version` `2.0`," in page

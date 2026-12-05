@@ -1,8 +1,12 @@
 import argparse
+import base64
+import hashlib
+import re
 import shutil
 import stat
 import sys
 import tempfile
+import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import TextIO
@@ -21,6 +25,9 @@ SEED = 42
 FILES = "proof-files"
 WORKSPACE = "proof-workspace"
 DEPLOY = "deploy"
+STACK = ("delta-spark", "py4j", "pyspark")
+REQUIRES = re.compile(r"Requires-Dist: *([A-Za-z0-9._-]+)")
+INFO = f"ledgerfabric-{__version__}.dist-info"
 
 Writer = Callable[[Path], None]
 
@@ -46,6 +53,52 @@ def wheel_problem(root: Path) -> str | None:
     return None
 
 
+def project(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def without_stack(text: str) -> str:
+    kept, dropped = [], set()
+    head = True
+    for line in text.splitlines(keepends=True):
+        head = head and bool(line.strip())
+        found = REQUIRES.match(line) if head else None
+        name = project(found.group(1)) if found else ""
+        if name in STACK:
+            dropped.add(name)
+        else:
+            kept.append(line)
+    missing = sorted(set(STACK) - dropped)
+    if missing:
+        raise BuildError(f"{WHEEL} does not require {', '.join(missing)}")
+    return "".join(kept)
+
+
+def fabric_wheel(source: Path, target: Path) -> None:
+    meta, record = f"{INFO}/METADATA", f"{INFO}/RECORD"
+    try:
+        with zipfile.ZipFile(source) as wheel:
+            entries = [(info, wheel.read(info)) for info in wheel.infolist()]
+    except (OSError, zipfile.BadZipFile):
+        raise BuildError(f"{WHEEL} is not a readable wheel") from None
+    parts = {info.filename: data for info, data in entries}
+    if meta not in parts or record not in parts:
+        raise BuildError(f"{WHEEL} has no {meta} or {record}")
+    try:
+        data = without_stack(parts[meta].decode("utf-8")).encode("utf-8")
+        rows = parts[record].decode("utf-8").splitlines()
+    except UnicodeDecodeError:
+        raise BuildError(f"{WHEEL} metadata is not UTF-8") from None
+    digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest())
+    line = f"{meta},sha256={digest.rstrip(b'=').decode('ascii')},{len(data)}"
+    rows = [line if row.split(",", 1)[0] == meta else row for row in rows]
+    parts[meta] = data
+    parts[record] = ("\n".join(rows) + "\n").encode("utf-8")
+    with zipfile.ZipFile(target, "x", zipfile.ZIP_DEFLATED) as out:
+        for info, _ in entries:
+            out.writestr(info, parts[info.filename], zipfile.ZIP_DEFLATED)
+
+
 def fresh(path: Path) -> None:
     if look(path) is not None:
         raise BuildError(f"{clean(path.name)} exists already; move it away first")
@@ -60,7 +113,7 @@ def build_workspace(source: Path, target: Path, wheel: Path) -> None:
     shutil.copytree(source.parent / DEPLOY, target.parent / DEPLOY, symlinks=True)
     libraries = target / ENVIRONMENT / LIBRARIES
     libraries.mkdir(parents=True)
-    shutil.copyfile(wheel, libraries / WHEEL)
+    fabric_wheel(wheel, libraries / WHEEL)
     if check_workspace(target) or wheel_problem(target) is not None:
         raise BuildError("the copied workspace folder has problems")
 
