@@ -1,57 +1,20 @@
 # ledgerfabric
 
-ledgerfabric is one finance ledger flow on synthetic data, laid out after the Microsoft Fabric Git format, not checked against a real export. `make all` runs the checks and tests on a laptop, and docs/status.md lists which parts ran locally and which are marked "not run". Nothing has run on Microsoft Fabric.
+ledgerfabric is one finance ledger flow on synthetic data, laid out after the Microsoft Fabric Git format and not checked against a real export. Nothing has run on Microsoft Fabric. `make all` runs the checks and tests on a laptop, and [docs/status.md](docs/status.md) lists which parts ran locally and which are marked "not run".
 
-## What this shows
+## Problem
 
-- A lakehouse in PySpark and Delta: bronze, silver with an incremental MERGE, and gold tables, compared with a full reload baseline on synthetic data (`tests/test_lakehouse.py`, `tests/test_properties.py`, `tests/test_benchmark.py`, [docs/benchmark.md](docs/benchmark.md)).
-- A Fabric Warehouse layer in T-SQL that is linted, parsed and run as a DuckDB twin (`tests/test_warehouse.py`, `tests/test_tsql.py`), and a pipeline JSON with a failure path that a local interpreter runs (`tests/test_pipeline.py`, `tests/test_local_run.py`, `make demo-fail`).
-- A Spark stream with a watermark (`tests/test_stream.py`), KQL files with a structure check (`tests/test_kql.py`), quality checks (`tests/test_quality.py`), maintenance (`tests/test_maintenance.py`), role files (`tests/test_security.py`) and deploy as code with fabric-cicd, tested against a fake workspace (`tests/test_deploy.py`).
-- A list of what ran locally and what did not run, which `tests/test_report.py` compares with the demo pages: [docs/status.md](docs/status.md).
+Monthly ledger batches arrive with rows sent again (replayed) and rows changed later (amended). The silver layer has to keep the latest row per key, the gold trial balance has to balance in every period, and the Fabric items that do this (notebooks, Warehouse, pipeline, deploy files) should be checked as files before any Fabric workspace exists.
 
-## Data flow
-
-```mermaid
-flowchart LR
-  csv[synthbiz CSV files] --> batches[monthly batch files]
-  batches --> nb_bronze_load
-  subgraph pl_ledger_daily
-    nb_bronze_load[nb_bronze_load: bronze] --> nb_silver_merge[nb_silver_merge: silver MERGE]
-    nb_silver_merge --> nb_gold_build[nb_gold_build: gold tables]
-    nb_gold_build --> wh_load_ledger[wh_load_ledger: Warehouse wh_ledger, DuckDB twin locally]
-    wh_load_ledger --> nb_quality[nb_quality: quality checks]
-  end
-  csv --> events[event files]
-  events --> nb_stream_events[nb_stream_events: Spark stream into Delta]
-  events -.->|not run| kdb_events[kdb_events and qs_events: KQL]
-```
-
-Each step of `pl_ledger_daily` that fails leads to a `Fail` activity: `tests/test_pipeline.py::test_task_without_failure_path` shows the validator refuses a step that has none, and `tests/test_pipeline.py::test_repo_pipeline_is_valid_and_ordered` validates the shipped pipeline. The stream and the KQL items are not steps of the pipeline.
-
-## What is built
-
-Status: version 0.1.0. The parts of [docs/spec.md](docs/spec.md) are built, apart from the ones it lists as not built (among them the bronze file hash and period scoped gold). Built:
-
-- Thirteen items in `workspace/`: a lakehouse, the environment `env_ledgerfabric`, the notebooks `nb_bronze_load`, `nb_silver_merge`, `nb_gold_build`, `nb_stream_events`, `nb_maintenance` and `nb_quality`, the pipeline `pl_ledger_daily`, the Warehouse `wh_ledger`, the Eventhouse `eh_ledger`, the KQL database `kdb_events` and the queryset `qs_events`.
-- Lakehouse layer: a seeded monthly batch splitter with planted replayed and amended rows (`ledgerfabric.batches`), the silver MERGE with a schema check and the gold tables (`ledgerfabric.lakehouse`), run through the local shim (`ledgerfabric.shim`).
-- Warehouse layer: DDL for 7 tables in the schema `dw`, the load procedure `dw.usp_load_ledger`, a T-SQL lint and parse (`ledgerfabric.tsql`) and a DuckDB twin of the load SELECT statements (`ledgerfabric.twin`, `warehouse_twin/`). See [docs/warehouse.md](docs/warehouse.md).
-- Real time layer: a seeded event generator and a Spark stream with a watermark and an insert-only MERGE (`ledgerfabric.stream`), a KQL database script and queryset (not run) with a structure check (`ledgerfabric.kql`), and a DuckDB twin of the queryset numbers (`kql_twin/`). See [docs/realtime.md](docs/realtime.md).
-- Deploy as code: `workspace/parameter.yml` for the environments PPE and PROD, a schedule file in `deploy/`, a parameter checker, a dry run plan (`make plan`) and a wrapper around fabric-cicd that is tested against a fake workspace (`ledgerfabric.deploy`). See [docs/deploy.md](docs/deploy.md).
-- Proof script for a real Fabric workspace: a dry run that prints the plan (`make proof-plan`) and a run behind `--execute` that creates a workspace, deploys, uploads the batch files, runs the pipeline, reads the row counts of the lakehouse tables from their Delta logs, runs the queryset queries and deletes the workspace in a `finally` block (`ledgerfabric.proof`), and `make proof-files`, which builds the package wheel into a copy of the workspace folder for that run. It is tested only against a fake Fabric service and has never run on Fabric. See [docs/proof.md](docs/proof.md).
-- Pipeline: the validator and local interpreter (`ledgerfabric.pipeline`, `ledgerfabric.local`), the HTML report (`ledgerfabric.report`), `make demo` and `make demo-fail` with the pages in `docs/demo/`.
-- Operations: ten data quality checks run by `nb_quality` as a pipeline step (`ledgerfabric.quality`), and `OPTIMIZE` and `VACUUM` run by `nb_maintenance` (`ledgerfabric.maintenance`). See [docs/operations.md](docs/operations.md).
-- Security files: workspace role assignment and OneLake data access role files for the REST API, with a shape check (`ledgerfabric.security`, `security/`), and row level security SQL (not run).
-- Monitoring: a summary script over local run records (`ledgerfabric.monitor`, `scripts/monitor.py`).
-- Checks: the item folder checker (`ledgerfabric.items`), the environment pin test (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE), the synthbiz test fixture, a benchmark script with a full reload baseline and a second script that times the pipeline interpreter against direct notebook calls.
-- Numbers: `scripts/reproduce_readme.py` checks the numbers in this file, in [docs/limits.md](docs/limits.md) and in [docs/benchmark.md](docs/benchmark.md), apart from a short list of exempt phrases.
-
-Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
-
-## Numbers
-
-Check them with `make numbers` (a part of `make all`) or `.venv/bin/python scripts/reproduce_readme.py --check`. It exits 1 if a number differs. It prints at most 40 mismatch lines and then a count of the rest. Data counts and repo counts are computed again from the code, the files in the repo and the synthbiz CSV files. Delta file counts, load averages, dates, commits, the machine line and run settings of the timing runs are only compared with [benchmarks/measured.json](benchmarks/measured.json), a record of hand runs. Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded merge or full reload time below 1 second. A short list of fixed phrases (list markers, exit codes, example values) is exempt, each with its reason in the script, and so are the file paths of decision records that exist.
+## What was measured
 
 Synthetic data, seed 42, 12 months, computed from the CSV files with the Python standard library, without Spark. The planted counts come from the answer key of the batch splitter: 2 replayed rows and 1 amended row per batch after the first. `tests/test_numbers_spark.py` runs the notebooks on the same data and compares these with the Spark results: the batch count, the bronze and silver row totals, the gold row counts, and the trial balance sums and balanced periods. It does not compare the input CSV rows or the replayed and amended counts directly.
+
+The incremental silver MERGE was also timed against a full reload of silver and gold from all bronze rows: [docs/benchmark.md](docs/benchmark.md).
+
+Check the numbers in the Result tables with `make numbers` (a part of `make all`) or `.venv/bin/python scripts/reproduce_readme.py --check`. It exits 1 if a number differs. It prints at most 40 mismatch lines and then a count of the rest. Data counts and repo counts are computed again from the code, the files in the repo and the synthbiz CSV files. Delta file counts, load averages, dates, commits, the machine line and run settings of the timing runs are only compared with [benchmarks/measured.json](benchmarks/measured.json), a record of hand runs. Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded merge or full reload time below 1 second. A short list of fixed phrases (list markers, exit codes, example values) is exempt, each with its reason in the script, and so are the file paths of decision records that exist.
+
+## Result
 
 | synthetic data | value |
 | --- | --- |
@@ -76,9 +39,40 @@ Synthetic data, seed 42, 12 months, computed from the CSV files with the Python 
 | T-SQL lint rules | 10 |
 | load orders in the order test | 6 |
 
-In the recorded run, made while other work ran on the machine, at 12 months the merge was slower than the full reload over the whole sequence and slower than the full reload on the last batch. The timing tables are in [docs/benchmark.md](docs/benchmark.md).
+In the recorded run, made while other work ran on the machine, at 12 months the merge was slower than the full reload over the whole sequence and slower than the full reload on the last batch. On this small synthetic data the incremental MERGE did not save time. The timing tables and ratios are in [docs/benchmark.md](docs/benchmark.md).
 
 These times come from the code of commit 794db32, before the row hash and the merge sequence rule changed, and were not measured again: `git log --oneline 794db32..HEAD -- src/ledgerfabric/lakehouse.py` lists the later changes.
+
+## Data flow
+
+```mermaid
+flowchart LR
+  csv[synthbiz CSV files] --> batches[monthly batch files]
+  batches --> nb_bronze_load
+  subgraph pl_ledger_daily
+    nb_bronze_load[nb_bronze_load: bronze] --> nb_silver_merge[nb_silver_merge: silver MERGE]
+    nb_silver_merge --> nb_gold_build[nb_gold_build: gold tables]
+    nb_gold_build --> wh_load_ledger[wh_load_ledger: Warehouse wh_ledger, DuckDB twin locally]
+    wh_load_ledger --> nb_quality[nb_quality: quality checks]
+  end
+  csv --> events[event files]
+  events --> nb_stream_events[nb_stream_events: Spark stream into Delta]
+  events -.->|not run| kdb_events[kdb_events and qs_events: KQL]
+```
+
+Each step of `pl_ledger_daily` that fails leads to a `Fail` activity: `tests/test_pipeline.py::test_task_without_failure_path` shows the validator refuses a step that has none, and `tests/test_pipeline.py::test_repo_pipeline_is_valid_and_ordered` validates the shipped pipeline. The stream and the KQL items are not steps of the pipeline.
+
+## What is built
+
+Status: version 0.1.0. The parts of [docs/spec.md](docs/spec.md) are built, apart from the ones it lists as not built (among them the bronze file hash and period scoped gold). The spec has the full list. In short:
+
+- Thirteen items in `workspace/`, checked by the item folder checker (`ledgerfabric.items`).
+- Lakehouse in PySpark and Delta: bronze, silver with an incremental MERGE and a schema check, and gold tables, compared with a full reload baseline (`tests/test_lakehouse.py`, `tests/test_properties.py`, `tests/test_benchmark.py`).
+- Warehouse in T-SQL: DDL for 7 tables in the schema `dw` and a load procedure, linted, parsed and run as a DuckDB twin ([docs/warehouse.md](docs/warehouse.md)). A Spark stream with a watermark and KQL files (not run) with a structure check ([docs/realtime.md](docs/realtime.md)).
+- Pipeline `pl_ledger_daily` with a failure path, run by a local interpreter (`make demo`, `make demo-fail`), ten data quality checks, table maintenance and role files ([docs/operations.md](docs/operations.md)).
+- Deploy as code with fabric-cicd, tested against a fake workspace ([docs/deploy.md](docs/deploy.md)), and a proof script for a real workspace that is tested only against a fake Fabric service and has never run on Fabric ([docs/proof.md](docs/proof.md)). The environment pin test checks the local stack (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE).
+
+Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
 
 ## What ran locally
 
