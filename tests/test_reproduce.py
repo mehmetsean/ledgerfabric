@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ from synthbiz.io import write_dataset
 from ledgerfabric.batches import split_batches
 
 ROOT = Path(__file__).resolve().parent.parent
-PAGES = [rr.README, rr.BENCH]
+PAGES = [rr.README, rr.LIMITS, rr.BENCH]
 
 HAND = {
     "journal_lines": [
@@ -375,9 +376,9 @@ def test_a_far_wrong_rate_is_found_at_the_shortest_sequence() -> None:
 
 def test_both_pages_state_the_shortest_timing() -> None:
     sentence = "The check refuses a recorded merge or full reload time below 1 second."
-    claims = rr.benchmark_claims(rr.parse_record(GOOD), {12: numbers(12, 100)})
+    claims = rr.benchmark_claims(rr.parse_record(GOOD), {12: numbers(12, 100)}, True)
     assert sentence in claims
-    for name in PAGES:
+    for name in (rr.README, rr.BENCH):
         assert (ROOT / name).read_text(encoding="utf-8").count(sentence) == 1
 
 
@@ -404,7 +405,7 @@ def test_the_timing_words_follow_the_numbers(
 
 @pytest.fixture(scope="module")
 def pages() -> dict[str, tuple[str, list[str]]]:
-    claims, problems = rr.all_claims(ROOT)
+    claims, problems, _ = rr.all_claims(ROOT)
     assert problems == []
     return {
         name: ((ROOT / name).read_text(encoding="utf-8"), claims[name])
@@ -422,6 +423,7 @@ def test_the_committed_pages_pass_the_check(
     assert rr.main(["--check"]) == 0
     out = capsys.readouterr().out
     assert out.startswith("ok: ")
+    assert f"match {rr.README}, {rr.LIMITS} and {rr.BENCH}" in out
     assert "(rates against seconds, last batch not above sequence)" in out
 
 
@@ -500,7 +502,7 @@ def test_the_months_not_run_follow_the_record(
     sizes = [{**GOOD["sizes"][0], "months": m} for m in months]
     record = rr.parse_record({**GOOD, "sizes": sizes})
     data = {m: numbers(m, 100) for m in months}
-    claims = rr.benchmark_claims(record, data)
+    claims = rr.benchmark_claims(record, data, True)
     found = [c for c in claims if c.endswith(NO_RESULT)]
     assert found == ([sentence] if sentence else [])
 
@@ -532,7 +534,7 @@ def test_the_words_about_other_work_follow_the_record(
     assert scope in rr.scope_note(record)
     assert limit in rr.readme_limit(record)
     assert rr.timing_sentence(record).startswith(run)
-    claims = rr.benchmark_claims(record, {12: numbers(12, 100)})
+    claims = rr.benchmark_claims(record, {12: numbers(12, 100)}, True)
     assert machine in claims
     assert rr.scope_note(record) in claims
 
@@ -577,7 +579,7 @@ def test_a_cleared_note_makes_the_check_fail(
 )
 def test_the_forms_named_in_the_limits_are_not_seen(form: str) -> None:
     assert rr.NUMBER.search(f"It is {form} here") is None
-    assert form.isascii() is False or form in (ROOT / rr.README).read_text("utf-8")
+    assert form.isascii() is False or form in (ROOT / rr.LIMITS).read_text("utf-8")
 
 
 @pytest.mark.parametrize("word", [*rr.WORDS, *rr.MORE_WORDS, "7", "v7"])
@@ -602,6 +604,24 @@ def test_a_number_word_inside_a_longer_word_is_not_seen(text: str) -> None:
     assert rr.NUMBER.search(f"It is {text} here") is None
 
 
+@pytest.mark.parametrize(
+    ("name", "path", "seen"),
+    [
+        (rr.LIMITS, "adr/0001-item-layout-checker.md", False),
+        (rr.LIMITS, "docs/adr/0001-item-layout-checker.md", False),
+        (rr.README, "docs/adr/0001-item-layout-checker.md", False),
+        (rr.README, "adr/0001-item-layout-checker.md", True),
+        (rr.LIMITS, "adr/9999-item-layout-checker.md", True),
+    ],
+)
+def test_a_decision_record_path_is_read_from_the_page_folder(
+    name: str, path: str, seen: bool
+) -> None:
+    found = problems_of(name, f"See {path} here.", [])
+    numbers = [line for line in found if "unchecked number" in line]
+    assert bool(numbers) is seen, found
+
+
 def test_every_exempt_phrase_gives_a_reason() -> None:
     assert sorted(rr.EXEMPT) == sorted(PAGES)
     for found in rr.EXEMPT.values():
@@ -615,6 +635,7 @@ def copied(tmp_path: Path) -> Path:
         shutil.copytree(ROOT / folder, tmp_path / folder)
     names = [
         rr.README,
+        rr.LIMITS,
         rr.RECORD,
         "tests/conftest.py",
         "tests/test_properties.py",
@@ -684,7 +705,7 @@ def test_a_change_of_any_recorded_value_makes_the_check_fail(copied: Path) -> No
         target[where[-1]] = other_value(target[where[-1]])
         path.write_text(json.dumps(record), encoding="utf-8")
         try:
-            _, problems = rr.check(copied)
+            _, problems, _ = rr.check(copied)
         except rr.RecordError:
             continue
         assert problems, where
@@ -701,7 +722,7 @@ def test_a_long_list_of_mismatches_is_cut_with_a_count(
     assert re.search(r"^and \d+ more$", out, re.MULTILINE)
 
 
-@pytest.mark.parametrize("name", [rr.README, rr.RECORD, "tests/conftest.py"])
+@pytest.mark.parametrize("name", [rr.README, rr.LIMITS, rr.RECORD, "tests/conftest.py"])
 def test_a_missing_input_is_one_error_line(
     name: str, copied: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -727,6 +748,7 @@ def test_without_check_the_numbers_are_printed(
     assert rr.main([]) == 0
     out = capsys.readouterr().out
     assert "== README.md" in out
+    assert "== docs/limits.md" in out
     assert "== docs/benchmark.md" in out
     assert "| bronze rows | " in out
     assert rr.TIMING_NOTE in out
@@ -736,3 +758,139 @@ def test_make_all_runs_the_number_check() -> None:
     make = (ROOT / "Makefile").read_text(encoding="utf-8")
     assert "\nall: lint types dashes numbers test\n" in make
     assert "python scripts/reproduce_readme.py --check\n" in make
+
+
+def fake_git(ancestor: tuple[int, str] | None, later: tuple[int, str] | None) -> rr.Git:
+    def call(args: list[str]) -> rr.GitResult:
+        if args[0] == "rev-parse":
+            return (0, "false\n")
+        if args[0] == "merge-base":
+            assert args == ["merge-base", "--is-ancestor", "abc1234", rr.HASH_CHANGE]
+            return ancestor
+        assert args == ["log", "--oneline", "abc1234..HEAD", "--", rr.LAKEHOUSE]
+        return later
+
+    return call
+
+
+@pytest.mark.parametrize(
+    ("ancestor", "later", "changed"),
+    [
+        ((0, ""), (0, "351a62b Make the row hash unambiguous\n"), True),
+        ((1, ""), (0, "351a62b Make the row hash unambiguous\n"), False),
+        ((0, ""), (0, ""), False),
+        ((0, ""), (0, "  \n"), False),
+        ((128, ""), (0, "x\n"), None),
+        ((0, ""), (128, ""), None),
+        (None, (0, "x\n"), None),
+        ((0, ""), None, None),
+    ],
+)
+def test_the_merge_change_is_read_from_git(
+    ancestor: tuple[int, str] | None,
+    later: tuple[int, str] | None,
+    changed: bool | None,
+) -> None:
+    assert rr.merge_changed_since("abc1234", fake_git(ancestor, later)) is changed
+
+
+def test_the_record_note_follows_the_merge_change() -> None:
+    record = {"commit": "abc1234"}
+    short = "These times come from the code of commit abc1234."
+    assert rr.record_note(record, False) == short
+    long = rr.record_note(record, True)
+    assert long.startswith("These times come from the code of commit abc1234, before")
+    assert "`git log --oneline abc1234..HEAD -- src/ledgerfabric/lakehouse.py`" in long
+    assert rr.record_note(record, None) == long
+    assert rr.git_note("abc1234", True) == []
+    assert rr.git_note("abc1234", False) == []
+    assert rr.git_note("abc1234", None) == [
+        "not checked: git cannot tell if commit abc1234 comes before the row hash "
+        "change, so the pages must keep the note that these times predate it"
+    ]
+
+
+def test_without_git_the_check_says_what_it_did_not_compare(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert rr.main(["--check"], ROOT, lambda args: None) == 0
+    out = capsys.readouterr().out
+    assert "not checked: git cannot tell if commit 794db32" in out
+
+
+def test_a_record_after_the_change_needs_the_short_note(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert rr.main(["--check"], ROOT, fake_after) == 1
+    out = capsys.readouterr().out
+    short = "These times come from the code of commit 794db32."
+    assert f"mismatch: README.md: expected once, found 0 times: {short}" in out
+    assert f"mismatch: docs/benchmark.md: expected once, found 0 times: {short}" in out
+
+
+def fake_after(args: list[str]) -> rr.GitResult:
+    if args[0] == "rev-parse":
+        return (0, "false\n")
+    return (1, "") if args[0] == "merge-base" else (0, "")
+
+
+def fake_shallow(answer: rr.GitResult) -> rr.Git:
+    def call(args: list[str]) -> rr.GitResult:
+        if args[0] == "rev-parse":
+            assert args == ["rev-parse", "--is-shallow-repository"]
+            return answer
+        return (1, "") if args[0] == "merge-base" else (0, "")
+
+    return call
+
+
+@pytest.mark.parametrize(
+    "answer", [(0, "true\n"), (0, ""), (0, "maybe\n"), (128, "false\n"), None]
+)
+def test_a_cut_or_unknown_history_gives_no_answer(answer: rr.GitResult) -> None:
+    assert rr.merge_changed_since("abc1234", fake_shallow(answer)) is None
+
+
+@pytest.mark.parametrize("git", [fake_shallow((0, "true\n")), lambda args: None])
+def test_the_committed_pages_pass_without_full_history(
+    git: rr.Git, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert rr.main(["--check"], ROOT, git) == 0
+    out = capsys.readouterr().out
+    assert "mismatch" not in out
+    assert "not checked: git cannot tell if commit 794db32" in out
+
+
+def test_the_real_history_puts_the_record_before_the_change() -> None:
+    shallow = rr.run_git(["rev-parse", "--is-shallow-repository"])
+    assert shallow is not None and shallow[0] == 0
+    found = rr.merge_changed_since("794db32")
+    if shallow[1].strip() == "true":
+        assert found is None
+    else:
+        assert found is True
+        assert rr.git_note("794db32", found) == []
+
+
+def test_run_git_gives_none_when_git_cannot_start(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*args: object, **kwargs: object) -> None:
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", broken)
+    assert rr.run_git(["status"]) is None
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "xdocs/adr/0001-item-layout-checker.md",
+        "other/docs/adr/0001-item-layout-checker.md",
+        "../adr/0001-item-layout-checker.md",
+        "madr/0001-item-layout-checker.md",
+    ],
+)
+def test_a_decision_record_path_needs_a_clean_left_edge(path: str) -> None:
+    found = problems_of(rr.LIMITS, f"See {path} here.", [])
+    assert [line for line in found if "unchecked number" in line], path

@@ -221,6 +221,18 @@ def test_the_procedure_merges_dimensions_and_reloads_facts() -> None:
     ]
 
 
+def test_the_procedure_deletes_no_dimension_row() -> None:
+    words = " ".join(text_of(PROCEDURE).upper().split())
+    assert "BY SOURCE" not in words
+    assert "TRUNCATE" not in words
+    assert words.count("WHEN NOT MATCHED") == len(DIMENSIONS)
+    assert words.count("WHEN NOT MATCHED BY TARGET THEN INSERT") == len(DIMENSIONS)
+    tree = create_of(PROCEDURE)
+    targets = [d.this.name for d in tree.find_all(exp.Delete)]
+    assert targets == FACTS
+    assert not set(targets) & set(DIMENSIONS)
+
+
 def test_the_procedure_deletes_before_it_inserts_inside_one_transaction() -> None:
     text = text_of(PROCEDURE)
     begin = text.index("BEGIN TRANSACTION;")
