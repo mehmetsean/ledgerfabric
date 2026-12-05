@@ -115,7 +115,7 @@ def file_rows(action: dict[str, Any]) -> int:
 
 
 def apply_commit(text: str, live: dict[tuple[str, str], int]) -> None:
-    for line in text.splitlines():
+    for line in text.split("\n"):
         if not line.strip():
             continue
         action = strict_json(line, "a log line")
@@ -129,8 +129,8 @@ def apply_commit(text: str, live: dict[tuple[str, str], int]) -> None:
         key = file_key(body)
         if kind == "add":
             live[key] = file_rows(body)
-        else:
-            live.pop(key, None)
+        elif live.pop(key, None) is None:
+            raise ProofError("a remove names a file that is not in the table")
 
 
 def table_rows(ctx: Context, space: str, lakehouse: str, table: str) -> int | None:

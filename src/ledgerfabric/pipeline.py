@@ -469,8 +469,10 @@ def run_local(
                 f"activity {clean(item['name'])} has type {clean(item['type'])}, "
                 "which the local run does not support"
             )
-    run = PipelineRun(merge_params(data, params), [] if trace is None else trace)
     moment = datetime.now(UTC) if trigger_time is None else trigger_time
+    if moment.utcoffset() is None:
+        raise PipelineError("trigger_time has no time zone; pass an aware datetime")
+    run = PipelineRun(merge_params(data, params), [] if trace is None else trace)
     trigger = moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     status: dict[str, str] = {}
     order = topological_order(list(activities.values()))

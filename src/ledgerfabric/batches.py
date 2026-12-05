@@ -24,7 +24,9 @@ KEYS = {
     "ap_payments": "payment_id",
 }
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-BATCH_ID = re.compile(r"batch_([0-9]{1,9})(?:_[0-9]{4}-[0-9]{2})?")
+BATCH_ID = re.compile(
+    r"batch_(?:([0-9]{1,7})(?:_[0-9]{4}-(?:0[1-9]|1[0-2]))?|([0-9]{8}))"
+)
 TRIGGER = re.compile(
     r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2})"
     r"(?::([0-9]{2})(?:\.[0-9]{1,9})?)?(Z|([+-])([0-9]{2}):([0-9]{2}))"
@@ -89,20 +91,38 @@ def check_row(row: dict[str | Any, Any], table: str, where: str) -> None:
         raise BatchError(f"{where} has an invalid date")
 
 
+def batch_sequence(batch_id: str) -> int | None:
+    found = BATCH_ID.fullmatch(batch_id)
+    if found is None:
+        return None
+    if found.group(1) is not None:
+        return int(found.group(1))
+    digits = found.group(2)
+    try:
+        day = date(int(digits[:4]), int(digits[4:6]), int(digits[6:]))
+    except ValueError:
+        return None
+    return int(digits) if day.year >= 1000 else None
+
+
 def pick_batch(batch_id: str, trigger_time: str = "") -> tuple[str, int]:
     if batch_id:
-        found = BATCH_ID.fullmatch(batch_id)
-        if found is None:
+        sequence = batch_sequence(batch_id)
+        if sequence is None:
             raise BatchError(
-                f"batch_id {clean(batch_id, 80)} is not batch_<1 to 9 digits>"
-                " with an optional _YYYY-MM"
+                f"batch_id {clean(batch_id, 80)} is not batch_<1 to 7 digits>"
+                " with an optional _YYYY-MM, or batch_<YYYYMMDD>"
             )
-        return batch_id, int(found.group(1))
+        return batch_id, sequence
     day = utc_day(trigger_time)
     if day is None:
         raise BatchError(
             f"no batch_id and the trigger time {clean(trigger_time, 80)}"
             f" is not {TRIGGER_FORM}"
+        )
+    if day.year < 1000:
+        raise BatchError(
+            f"the trigger time {clean(trigger_time, 80)} is before the year 1000"
         )
     digits = f"{day.year:04d}{day.month:02d}{day.day:02d}"
     return f"batch_{digits}", int(digits)

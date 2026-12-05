@@ -85,3 +85,30 @@ def test_a_real_log_with_a_checkpoint(spark: SparkSession, tmp_path: Path) -> No
     message = "the log of many starts after a checkpoint; not read"
     with pytest.raises(ProofError, match=re.escape(message)):
         table_rows(ctx, WS, LH, "many")
+
+
+def test_the_real_logs_of_a_bronze_rerun_with_replace_where(
+    spark: SparkSession, split: Split, tmp_path: Path
+) -> None:
+    root = tmp_path / "lake"
+    (root / "Files" / "schema").mkdir(parents=True)
+    shutil.copy(ROOT / "config" / "tables.json", root / "Files" / "schema")
+    first = split[0][0]
+    write_batch_files(first, root / "Files" / "batches")
+    folder = ROOT / "workspace" / "nb_bronze_load.Notebook"
+    for _ in range(2):
+        run_notebook(folder, root, spark, {"batch_id": first.batch_id})
+    expected = expected_counts(root / "Files", first.batch_id)
+    names = [name for name in expected if name.startswith("bronze_")]
+    assert len(names) == 5
+    filled = [name for name in names if expected[name]]
+    assert "bronze_journal_lines" in filled
+    for name in filled:
+        log = log_files(root / "Tables" / name)
+        assert len(log) == 2, name
+        assert b'"remove"' in (log[1] or b""), name
+    found = served(root / "Tables", names)
+    for name in names:
+        assert found[name] == spark_count(spark, root / "Tables" / name), name
+        assert found[name] == expected[name], name
+    assert (expected["bronze_journal_lines"] or 0) > 0

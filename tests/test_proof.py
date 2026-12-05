@@ -344,7 +344,8 @@ def test_collect_files_lists_every_file_in_order(files: Path) -> None:
 
 NEEDS = (
     "--files needs schema/tables.json and one folder batches/<batch_id>/ with CSV"
-    " files, named batch_<digits> with an optional _YYYY-MM"
+    " files, named batch_<1 to 7 digits> with an optional _YYYY-MM, or"
+    " batch_<YYYYMMDD>"
 )
 TOO_BIG = f"not a file of 1 to {MAX_FILE_BYTES} bytes or a folder within 4 levels"
 
@@ -511,7 +512,8 @@ def test_the_proof_page_shows_the_plan_and_the_limits_of_the_code() -> None:
         f"a log of {MAX_COMMITS} or more commits",
         f"must name 1 to {MAX_TABLES} tables",
         "starts after a checkpoint; not read`",
-        "`batch_`, 1 to 9 digits and an optional `_YYYY-MM`",
+        "`batch_`, 1 to 7 digits and an optional `_YYYY-MM`",
+        "or `batch_` and a date `YYYYMMDD` from the year 1000",
         "The gold tables "
         + ", ".join(f"`{name}`" for name in GOLD[:-1])
         + f" and `{GOLD[-1]}` must exist",

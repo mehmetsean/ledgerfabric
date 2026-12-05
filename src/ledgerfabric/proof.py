@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
-from ledgerfabric.batches import BATCH_ID
+from ledgerfabric.batches import batch_sequence
 from ledgerfabric.deploy import (
     ENVIRONMENTS,
     Api,
@@ -185,12 +185,13 @@ def collect_files(folder: Path) -> tuple[list[tuple[str, Path]], str]:
     if (
         "schema/tables.json" not in names
         or folders
-        or not BATCH_ID.fullmatch(batch)
+        or batch_sequence(batch) is None
         or not csv_files
     ):
         raise ProofError(
             "--files needs schema/tables.json and one folder batches/<batch_id>/"
-            " with CSV files, named batch_<digits> with an optional _YYYY-MM"
+            " with CSV files, named batch_<1 to 7 digits> with an optional"
+            " _YYYY-MM, or batch_<YYYYMMDD>"
         )
     return sorted(found), batch
 

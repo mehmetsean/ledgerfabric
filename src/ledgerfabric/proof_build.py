@@ -13,7 +13,7 @@ from typing import TextIO
 
 from ledgerfabric import __version__
 from ledgerfabric.batches import BatchError, split_batches, write_batch_files
-from ledgerfabric.items import check_workspace, list_dir, look
+from ledgerfabric.items import Problem, check_workspace, list_dir, look, walk
 from ledgerfabric.monitor import CleanParser
 from ledgerfabric.pipeline import clean
 from ledgerfabric.proof_http import say
@@ -104,11 +104,22 @@ def fresh(path: Path) -> None:
         raise BuildError(f"{clean(path.name)} exists already; move it away first")
 
 
+def plain_tree(folder: Path) -> bool:
+    info = look(folder)
+    if info is None or not stat.S_ISDIR(info.st_mode):
+        return False
+    problems: list[Problem] = []
+    _, ok = walk(folder, folder, problems)
+    return ok and not problems
+
+
 def build_workspace(source: Path, target: Path, wheel: Path) -> None:
     if check_workspace(source):
         raise BuildError("the workspace folder has problems; run make plan")
     if not plain_file(wheel):
         raise BuildError(f"{WHEEL} is not a plain file in the wheel folder")
+    if not plain_tree(source.parent / DEPLOY):
+        raise BuildError(f"{DEPLOY} is not a plain folder without links")
     shutil.copytree(source, target, symlinks=True)
     shutil.copytree(source.parent / DEPLOY, target.parent / DEPLOY, symlinks=True)
     libraries = target / ENVIRONMENT / LIBRARIES

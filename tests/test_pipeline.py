@@ -1326,6 +1326,16 @@ def test_the_trigger_time_is_passed_in_utc() -> None:
     assert fake.calls[1] == ("id-b", {"batch_id": "b1"})
 
 
+def test_a_naive_trigger_time_is_refused() -> None:
+    data = good()
+    acts(data)[0]["typeProperties"]["parameters"]["trigger_time"] = TRIGGERED
+    fake = Fake()
+    message = "trigger_time has no time zone; pass an aware datetime"
+    with pytest.raises(PipelineError, match=f"^{re.escape(message)}$"):
+        run_local(data, {}, fake, trigger_time=datetime(2027, 1, 2, 3, 4, 5))
+    assert fake.calls == []
+
+
 def test_the_trigger_time_defaults_to_now() -> None:
     data = good()
     acts(data)[0]["typeProperties"]["parameters"]["trigger_time"] = TRIGGERED

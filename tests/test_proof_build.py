@@ -4,6 +4,7 @@ import hashlib
 import io
 import re
 import runpy
+import shutil
 import sys
 import zipfile
 from pathlib import Path
@@ -149,6 +150,30 @@ def test_the_build_refuses_a_broken_workspace(tmp_path: Path) -> None:
     assert (
         text == "proof build failed: the workspace folder has problems; run make plan\n"
     )
+
+
+@pytest.mark.parametrize("kind", ["inner", "folder", "missing"])
+def test_the_build_refuses_links_in_the_deploy_folder(
+    tmp_path: Path, kind: str
+) -> None:
+    source = tmp_path / "src"
+    shutil.copytree(ROOT / "workspace", source / "workspace")
+    deploy = source / "deploy"
+    if kind == "folder":
+        shutil.copytree(ROOT / "deploy", tmp_path / "real")
+        deploy.symlink_to(tmp_path / "real")
+    else:
+        shutil.copytree(ROOT / "deploy", deploy)
+    if kind == "inner":
+        (deploy / "x.json").symlink_to(
+            ROOT / "deploy" / "pl_ledger_daily.schedule.json"
+        )
+    if kind == "missing":
+        shutil.rmtree(deploy)
+    code, text = run(tmp_path, "--workspace", str(source / "workspace"))
+    assert code == 1
+    assert text == "proof build failed: deploy is not a plain folder without links\n"
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == []
 
 
 @pytest.mark.parametrize("kind", ["missing", "file", "link"])

@@ -263,7 +263,7 @@ def test_property_loader_never_crashes(tmp_path: Path, text: str):
     assert all(b.batch_id.startswith("batch_") for b in batches)
 
 
-BAD_ID = " is not batch_<1 to 9 digits> with an optional _YYYY-MM"
+BAD_ID = " is not batch_<1 to 7 digits> with an optional _YYYY-MM, or batch_<YYYYMMDD>"
 BAD_TIME = " is not YYYY-MM-DDTHH:MM with seconds optional and Z or an offset"
 
 
@@ -272,8 +272,10 @@ BAD_TIME = " is not YYYY-MM-DDTHH:MM with seconds optional and Z or an offset"
     [
         ("batch_001_2025-01", ("batch_001_2025-01", 1)),
         ("batch_7", ("batch_7", 7)),
-        ("batch_123456789", ("batch_123456789", 123456789)),
+        ("batch_9999999", ("batch_9999999", 9999999)),
+        ("batch_001_2025-12", ("batch_001_2025-12", 1)),
         ("batch_20270102", ("batch_20270102", 20270102)),
+        ("batch_10000101", ("batch_10000101", 10000101)),
     ],
 )
 def test_pick_batch_takes_a_given_batch_id(
@@ -287,6 +289,14 @@ def test_pick_batch_takes_a_given_batch_id(
     ("batch_id", "shown"),
     [
         ("batch_1234567890", "batch_1234567890"),
+        ("batch_123456789", "batch_123456789"),
+        ("batch_020270102", "batch_020270102"),
+        ("batch_001_2025-13", "batch_001_2025-13"),
+        ("batch_001_2025-00", "batch_001_2025-00"),
+        ("batch_20271301", "batch_20271301"),
+        ("batch_09990601", "batch_09990601"),
+        ("batch_00000005", "batch_00000005"),
+        ("batch_20270102_2027-01", "batch_20270102_2027-01"),
         ("batch_", "batch_"),
         ("batch_001_2025-1", "batch_001_2025-1"),
         ("batch_001_2025-01_x", "batch_001_2025-01_x"),
@@ -312,7 +322,7 @@ def test_pick_batch_refuses_other_batch_ids(batch_id: str, shown: str) -> None:
         ("2028-02-29T00:00:00+05:00", ("batch_20280228", 20280228)),
         ("2027-01-02T22:00:00-05:00", ("batch_20270103", 20270103)),
         ("2027-01-02T23:59:59-00:01", ("batch_20270103", 20270103)),
-        ("0999-06-01T12:00:00Z", ("batch_09990601", 9990601)),
+        ("1000-01-01T00:00:00Z", ("batch_10000101", 10000101)),
     ],
 )
 def test_pick_batch_takes_the_utc_day_of_the_trigger_time(
@@ -348,12 +358,26 @@ def test_pick_batch_refuses_a_trigger_time_in_another_form(trigger: str) -> None
         pick_batch("", trigger)
 
 
+def test_pick_batch_refuses_a_trigger_before_the_year_1000() -> None:
+    message = "the trigger time 0999-06-01T12:00:00Z is before the year 1000"
+    with pytest.raises(BatchError, match=re.escape(message)):
+        pick_batch("", "0999-06-01T12:00:00Z")
+
+
+def test_hand_named_sequences_stay_below_every_dated_one() -> None:
+    hand = pick_batch("batch_9999999")[1]
+    dated = pick_batch("", "1000-01-01T00:00:00Z")[1]
+    assert hand < 10_000_000 <= dated
+
+
 @given(st.text(max_size=40), st.text(max_size=40))
 def test_pick_batch_returns_a_valid_id_or_refuses(batch_id: str, trigger: str) -> None:
     try:
         found, sequence = pick_batch(batch_id, trigger)
     except BatchError:
         return
-    assert re.fullmatch(r"batch_[0-9]{1,9}(_[0-9]{4}-[0-9]{2})?", found)
+    assert re.fullmatch(r"batch_([0-9]{1,7}(_[0-9]{4}-[0-9]{2})?|[0-9]{8})", found)
+    if "-" in found:
+        assert 1 <= int(found[-2:]) <= 12
     assert found == batch_id or not batch_id
     assert sequence == int(found.split("_")[1])

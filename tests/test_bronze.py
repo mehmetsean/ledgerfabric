@@ -385,6 +385,63 @@ def test_an_older_batch_after_a_newer_one_is_refused(
         load(spark, root, second.batch_id, "nb_bronze_load")
 
 
+def silver_memos(spark: SparkSession, root: Path) -> dict[str, str]:
+    path = str(root / "Tables" / "silver_journal_lines")
+    rows = spark.read.format("delta").load(path).select("line_id", "memo").collect()
+    return {row[0]: row[1] for row in rows}
+
+
+def test_a_corrected_file_needs_a_new_batch_id_to_change_silver(
+    spark: SparkSession, split: Split, tmp_path: Path
+) -> None:
+    root = new_lake(tmp_path / "lake")
+    first = split[0][0]
+    write_batch_files(first, root / "Files" / "batches")
+    for name in ("nb_bronze_load", "nb_silver_merge"):
+        load(spark, root, first.batch_id, name)
+    before = silver_memos(spark, root)
+    changed, dropped, edit = edited(first)
+    write_batch_files(changed, tmp_path / "changed")
+    name = f"{first.batch_id}/journal_lines.csv"
+    shutil.copy(tmp_path / "changed" / name, root / "Files" / "batches" / name)
+    for name in ("nb_bronze_load", "nb_silver_merge"):
+        load(spark, root, first.batch_id, name)
+    assert bronze_rows(spark, root) == batch_rows(changed)
+    assert silver_memos(spark, root) == before
+    assert before[edit] != "edited on the rerun"
+    fixed = Batch(9000, "batch_9000", changed.columns, changed.rows)
+    write_batch_files(fixed, root / "Files" / "batches")
+    for name in ("nb_bronze_load", "nb_silver_merge"):
+        load(spark, root, fixed.batch_id, name)
+    after = silver_memos(spark, root)
+    assert after[edit] == "edited on the rerun"
+    assert after[dropped] == before[dropped]
+    assert {k: v for k, v in after.items() if k != edit} == {
+        k: v for k, v in before.items() if k != edit
+    }
+
+
+def test_a_batch_with_the_sequence_of_another_loaded_batch_is_refused(
+    spark: SparkSession, split: Split, tmp_path: Path
+) -> None:
+    root = new_lake(tmp_path / "lake")
+    first = split[0][0]
+    assert (first.batch_id, first.sequence) == ("batch_001_2025-01", 1)
+    alias = Batch(1, "batch_1", first.columns, first.rows)
+    for batch in (first, alias):
+        write_batch_files(batch, root / "Files" / "batches")
+    load(spark, root, first.batch_id, "nb_bronze_load")
+    load(spark, root, first.batch_id, "nb_bronze_load")
+    before = files(root / "Tables")
+    message = (
+        "batch batch_1 has sequence 1, the same as the loaded batch"
+        " batch_001_2025-01; give it a new sequence"
+    )
+    with pytest.raises(BatchOrderError, match=f"^{re.escape(message)}$"):
+        load(spark, root, alias.batch_id, "nb_bronze_load")
+    assert files(root / "Tables") == before
+
+
 def test_refuse_older_ignores_missing_and_empty_tables(
     spark: SparkSession, tmp_path: Path
 ) -> None:
@@ -437,7 +494,10 @@ def test_write_bronze_refuses_a_bad_batch_id_before_it_writes(
 ) -> None:
     frame = spark.createDataFrame([("a", "x'")], "k string, _batch_id string")
     path = tmp_path / "Tables" / "bronze_x"
-    message = "batch_id x' is not batch_<1 to 9 digits> with an optional _YYYY-MM"
+    message = (
+        "batch_id x' is not batch_<1 to 7 digits> with an optional _YYYY-MM,"
+        " or batch_<YYYYMMDD>"
+    )
     with pytest.raises(BatchError, match=re.escape(message)):
         lakehouse.write_bronze(frame, str(path), "x'")
     assert not path.exists()

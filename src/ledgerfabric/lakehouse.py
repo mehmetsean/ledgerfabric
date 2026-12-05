@@ -18,6 +18,7 @@ from ledgerfabric.session import refuse_lax_casts, refuse_skipping
 
 ROW_HASH = "_row_hash"
 BATCH_SEQ = "_batch_seq"
+BATCH_NAME = "_batch_id"
 NULL_MARK = "-"
 OTHER_VALUES = (
     "Spark reads other values than the file holds, check quotes and line ends"
@@ -141,16 +142,29 @@ def refuse_older(
     spark: SparkSession, paths: list[str], batch_id: str, sequence: int
 ) -> None:
     newest: int | None = None
+    names: set[str] = set()
     for path in paths:
-        if DeltaTable.isDeltaTable(spark, path):
-            frame = spark.read.format("delta").load(path)
-            top = frame.agg(F.max(BATCH_SEQ)).collect()[0][0]
-            if top is not None and (newest is None or top > newest):
-                newest = top
+        if not DeltaTable.isDeltaTable(spark, path):
+            continue
+        frame = spark.read.format("delta").load(path)
+        top = frame.agg(F.max(BATCH_SEQ)).collect()[0][0]
+        if top is None or (newest is not None and top < newest):
+            continue
+        if newest is None or top > newest:
+            newest, names = top, set()
+        if BATCH_NAME in frame.columns:
+            stored = frame.filter(F.col(BATCH_SEQ) == top).select(BATCH_NAME)
+            names |= {row[0] for row in stored.distinct().collect()}
     if newest is not None and sequence < newest:
         raise BatchOrderError(
             f"batch {clean(batch_id, 80)} has sequence {sequence}, below the"
             f" newest loaded sequence {newest}; load batches in order"
+        )
+    others = sorted(names - {batch_id})
+    if sequence == newest and others:
+        raise BatchOrderError(
+            f"batch {clean(batch_id, 80)} has sequence {sequence}, the same as"
+            f" the loaded batch {clean(others[0], 80)}; give it a new sequence"
         )
 
 

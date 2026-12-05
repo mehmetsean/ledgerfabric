@@ -189,9 +189,26 @@ def test_deletion_vectors_subtract_their_rows() -> None:
     assert rows_of(log) == 3
 
 
-def test_a_remove_of_another_vector_keeps_the_file() -> None:
+def test_a_remove_of_another_vector_is_refused() -> None:
     log = [commit(dv(10, 2, "v1")), commit(dv(10, 2, "v9", "remove"))]
-    assert rows_of(log) == 8
+    message = "t commit 1: a remove names a file that is not in the table"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        rows_of(log)
+
+
+def test_a_remove_of_an_unknown_path_is_refused() -> None:
+    log = [commit(add("a", 5)), commit(remove("b"))]
+    message = "t commit 1: a remove names a file that is not in the table"
+    with pytest.raises(ProofError, match=re.escape(message)):
+        rows_of(log)
+
+
+def test_lines_split_only_on_newline() -> None:
+    info = {"commitInfo": {"note": "a\u2028b\x85c\x1cd\x1ee"}}
+    text = json.dumps(info, ensure_ascii=False) + "\r\n"
+    body = text + (json.dumps(add("a", 4)) + "\r\n")
+    assert "\u2028" in body
+    assert rows_of([body.encode()]) == 4
 
 
 def raw(*texts: str) -> list[bytes]:

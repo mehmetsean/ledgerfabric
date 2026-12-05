@@ -131,7 +131,7 @@ To check the item folders by hand: `.venv/bin/python -c "from pathlib import Pat
 ## Limits
 
 - The item checker follows the Microsoft Learn pages listed in [docs/adr/0001-item-layout-checker.md](docs/adr/0001-item-layout-checker.md). It has not been compared with a real export. The Warehouse folder layout is checked only loosely, and folders that hold items are not supported.
-- The notebook cell markers are written from memory of the Fabric style, see [docs/adr/0002-notebook-source-format.md](docs/adr/0002-notebook-source-format.md).
+- The notebook cell markers follow the Fabric style and are not checked, see [docs/adr/0002-notebook-source-format.md](docs/adr/0002-notebook-source-format.md).
 - The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](docs/adr/0013-local-stack-pin.md).
 - Silver `_batch_seq` is the highest sequence loaded for a key: an identical row at a higher sequence moves it up and counts as updated (`tests/test_lakehouse.py::test_an_equal_row_at_a_higher_sequence_advances_the_sequence`). When separate loads have the same sequence and different content it depends on the load order, so order checks compare the table columns without it. See [docs/shim.md](docs/shim.md) for the path mapping limits.
 - The pipeline `parameters` block and the `TridentNotebook` and `Fail` activity shapes are written from the Microsoft Learn definition pages and the Data Factory style; they are not confirmed by an export or by a Fabric run, see [docs/pipeline.md](docs/pipeline.md) and [docs/adr/0007-pipeline-json-validator.md](docs/adr/0007-pipeline-json-validator.md).
