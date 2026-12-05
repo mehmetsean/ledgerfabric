@@ -8,11 +8,15 @@ Monthly ledger batches arrive with rows sent again (replayed) and rows changed l
 
 ## What was measured
 
-Synthetic data, seed 42, 12 months, computed from the CSV files with the Python standard library, without Spark. The planted counts come from the answer key of the batch splitter: 2 replayed rows and 1 amended row per batch after the first. `tests/test_numbers_spark.py` runs the notebooks on the same data and compares these with the Spark results: the batch count, the bronze and silver row totals, the gold row counts, and the trial balance sums and balanced periods. It does not compare the input CSV rows or the replayed and amended counts directly.
+Synthetic data, seed 42, 12 months, computed from the CSV files with the Python standard library, without Spark. The planted counts come from the batch splitter's own record of the rows it planted: 2 replayed rows and 1 amended row per batch after the first. `tests/test_numbers_spark.py` runs the notebooks on the same data and compares these with the Spark results: the batch count, the bronze and silver row totals, the gold row counts, and the trial balance sums and balanced periods. It does not compare the input CSV rows or the replayed and amended counts directly.
 
 The incremental silver MERGE was also timed against a full reload of silver and gold from all bronze rows: [docs/benchmark.md](docs/benchmark.md).
 
-Check the numbers in the Result tables with `make numbers` (a part of `make all`) or `.venv/bin/python scripts/reproduce_readme.py --check`. It exits 1 if a number differs. It prints at most 40 mismatch lines and then a count of the rest. Data counts and repo counts are computed again from the code, the files in the repo and the synthbiz CSV files. Delta file counts, load averages, dates, commits, the machine line and run settings of the timing runs are only compared with [benchmarks/measured.json](benchmarks/measured.json), a record of hand runs. Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded merge or full reload time below 1 second. A short list of fixed phrases (list markers, exit codes, example values) is exempt, each with its reason in the script, and so are the file paths of decision records that exist.
+Check the numbers in this README, [docs/limits.md](docs/limits.md) and [docs/benchmark.md](docs/benchmark.md) with `make numbers` (a part of `make all`) or `.venv/bin/python scripts/reproduce_readme.py --check`. It exits 1 if a number differs.
+
+It prints at most 40 mismatch lines and then a count of the rest. Data counts and repo counts are computed again from the code, the files in the repo and the synthbiz CSV files. Delta file counts, load averages, dates, commits, the machine line and run settings of the timing runs are only compared with [benchmarks/measured.json](benchmarks/measured.json), a record of hand runs.
+
+Timing values are checked only for consistency with benchmarks/measured.json (rates against seconds, last batch not above sequence); nothing reruns them. The check refuses a recorded merge or full reload time below 1 second. A short list of fixed phrases (list markers, exit codes, example values) is exempt, each with its reason in the script, and so are the file paths of decision records that exist.
 
 ## Result
 
@@ -39,7 +43,7 @@ Check the numbers in the Result tables with `make numbers` (a part of `make all`
 | T-SQL lint rules | 10 |
 | load orders in the order test | 6 |
 
-In the recorded run, made while other work ran on the machine, at 12 months the merge was slower than the full reload over the whole sequence and slower than the full reload on the last batch. On this small synthetic data the incremental MERGE did not save time. The timing tables and ratios are in [docs/benchmark.md](docs/benchmark.md).
+In the recorded run, made while other work ran on the machine, at 12 months the merge was slower than the full reload over the whole sequence and slower than the full reload on the last batch. In that run the incremental MERGE was not faster, and no script reruns it. The timing tables and ratios are in [docs/benchmark.md](docs/benchmark.md).
 
 These times come from the code of commit 794db32, before the row hash and the merge sequence rule changed, and were not measured again: `git log --oneline 794db32..HEAD -- src/ledgerfabric/lakehouse.py` lists the later changes.
 
@@ -69,7 +73,7 @@ Status: version 0.1.0. The parts of [docs/spec.md](docs/spec.md) are built, apar
 - Thirteen items in `workspace/`, checked by the item folder checker (`ledgerfabric.items`).
 - Lakehouse in PySpark and Delta: bronze, silver with an incremental MERGE and a schema check, and gold tables, compared with a full reload baseline (`tests/test_lakehouse.py`, `tests/test_properties.py`, `tests/test_benchmark.py`).
 - Warehouse in T-SQL: DDL for 7 tables in the schema `dw` and a load procedure, linted, parsed and run as a DuckDB twin ([docs/warehouse.md](docs/warehouse.md)). A Spark stream with a watermark and KQL files (not run) with a structure check ([docs/realtime.md](docs/realtime.md)).
-- Pipeline `pl_ledger_daily` with a failure path, run by a local interpreter (`make demo`, `make demo-fail`), ten data quality checks, table maintenance and role files ([docs/operations.md](docs/operations.md)).
+- Pipeline `pl_ledger_daily` with a failure path, run by a local interpreter (`make demo`, `make demo-fail`), ten data quality checks, table maintenance, role files and row level security SQL (not run) ([docs/operations.md](docs/operations.md)).
 - Deploy as code with fabric-cicd, tested against a fake workspace ([docs/deploy.md](docs/deploy.md)), and a proof script for a real workspace that is tested only against a fake Fabric service and has never run on Fabric ([docs/proof.md](docs/proof.md)). The environment pin test checks the local stack (Python 3.13, JDK 21, pyspark 4.1.0, delta-spark 4.1.0, including a Delta MERGE).
 
 Not affiliated with Microsoft. Microsoft Fabric is a trademark of Microsoft.
