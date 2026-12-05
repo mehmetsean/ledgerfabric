@@ -12,14 +12,22 @@
 | Table | One row per | Read from |
 | --- | --- | --- |
 | `dim_account` | account | `gold_trial_balance` |
-| `dim_vendor` | vendor | `gold_ap_open_items` |
-| `dim_customer` | customer | `gold_ar_open_items` |
-| `dim_date` | invoice date or due date | `gold_ap_open_items`, `gold_ar_open_items` |
-| `fct_gl_line` | period and account | `gold_trial_balance` |
+| `dim_vendor` | vendor with an open invoice | `gold_ap_open_items` |
+| `dim_customer` | customer with an open invoice | `gold_ar_open_items` |
+| `dim_date` | invoice date or due date of an open invoice | `gold_ap_open_items`, `gold_ar_open_items` |
+| `fct_gl_line` | period and account (trial balance) | `gold_trial_balance` |
 | `fct_ap_open` | open vendor invoice | `gold_ap_open_items` |
 | `fct_ar_open` | open customer invoice | `gold_ar_open_items` |
 
 Every column is `NOT NULL`, money is `BIGINT` cents, and no table has an `IDENTITY` column or a constraint. Keys are business keys, see [adr/0005-warehouse-business-keys.md](adr/0005-warehouse-business-keys.md).
+
+## Grain notes
+
+- `dim_vendor`, `dim_customer` and `dim_date` are built from the open item gold tables only. A vendor or customer with no open invoice in gold is not added, and `first_invoice_date` and `last_invoice_date` are dates of open invoices, not of all invoices. `dim_date` is not a calendar: it holds only the invoice and due dates of open items. The dimension `MERGE` deletes nothing, so a key stays after its open items are paid.
+- `fct_gl_line` holds trial balance rows from `gold_trial_balance`: one row per period and account with the debit, credit and balance sums. It holds no journal lines, although the name says line.
+- `dim_account` is built from `gold_trial_balance`, so it holds only accounts with postings.
+
+Check: the twin SELECT files in `warehouse_twin/` show the source tables, and `tests/test_docs.py::test_the_warehouse_grain_notes_follow_the_twin_selects` fails if a dimension twin reads another table.
 
 ## Load procedure
 
