@@ -13,12 +13,16 @@ PLATFORM_VERSION = "2.0"
 MAX_PATH = 250
 MAX_FILE_BYTES = 25 * 1024 * 1024
 LEGACY_FILES = ("item.metadata.json", "item.config.json")
+ZERO_GUID = "00000000-0000-0000-0000-000000000000"
+NOTEBOOK_SOURCE = "notebook-content.py"
+MARK = re.compile(r"# (METADATA|CELL|PARAMETERS CELL) \*+")
 GUID = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE
 )
 
 ITEM_TYPES: dict[str, tuple[tuple[str, ...], ...]] = {
     "Lakehouse": (),
+    "Environment": (("Setting/Sparkcompute.yml",),),
     "Notebook": (("notebook-content.py", "notebook-content.sql"),),
     "DataPipeline": (("pipeline-content.json",),),
     "Warehouse": (),
@@ -40,6 +44,14 @@ class Entry:
     relative: str
     path: Path
     size: int
+
+
+@dataclass(frozen=True)
+class Seen:
+    kind: str
+    name: str
+    logical: str
+    source: Entry | None
 
 
 def list_dir(folder: Path) -> list[Path] | None:
@@ -177,7 +189,12 @@ def required_problems(kind: str, files: list[Entry], where: str) -> list[Problem
     return found
 
 
-def check_item(folder: Path, root: Path, ids: dict[str, list[str]]) -> list[Problem]:
+def check_item(
+    folder: Path,
+    root: Path,
+    ids: dict[str, list[str]],
+    seen: list[Seen] | None = None,
+) -> list[Problem]:
     where = relative_name(folder, root)
     if "." not in where:
         return [Problem(where, "folder_name", "folder name must be name.Type")]
@@ -221,7 +238,78 @@ def check_item(folder: Path, root: Path, ids: dict[str, list[str]]) -> list[Prob
             Problem(where, "name_mismatch", f"folder must be {name}.{kind}")
         )
     problems.extend(required_problems(kind, files, where))
+    if seen is not None and logical is not None:
+        path = f"{where}/{NOTEBOOK_SOURCE}"
+        source = next((e for e in files if e.relative == path), None)
+        seen.append(Seen(kind, name, logical, source))
     return problems
+
+
+def first_meta(entry: Entry) -> dict[str, Any] | str:
+    if entry.size > MAX_FILE_BYTES:
+        return "file is too large to read"
+    try:
+        text = entry.path.read_bytes().decode("utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return "cannot read the file as UTF-8"
+    lines = text.splitlines()
+    marks = [(n, MARK.fullmatch(line)) for n, line in enumerate(lines)]
+    found = [(n, mark.group(1)) for n, mark in marks if mark]
+    if not found or found[0][1] != "METADATA":
+        return "the first marker is not a METADATA block"
+    body: list[str] = []
+    for line in lines[found[0][0] + 1 :]:
+        if not line.strip() and not body:
+            continue
+        if line != "# META" and not line.startswith("# META "):
+            break
+        body.append(line[len("# META ") :])
+    try:
+        data = json.loads("\n".join(body), object_pairs_hook=no_duplicates)
+    except (ValueError, RecursionError):
+        return "the first META block is not valid JSON"
+    if not isinstance(data, dict):
+        return "the first META block is not a JSON object"
+    return data
+
+
+def binding_problems(entry: Entry, targets: list[Seen]) -> list[Problem]:
+    meta = first_meta(entry)
+    if isinstance(meta, str):
+        return [Problem(entry.relative, "notebook_meta", meta)]
+    deps = meta.get("dependencies")
+    lake = deps.get("lakehouse") if isinstance(deps, dict) else None
+    env = deps.get("environment") if isinstance(deps, dict) else None
+    lakes = {t.logical: t.name for t in targets if t.kind == "Lakehouse"}
+    envs = {t.logical for t in targets if t.kind == "Environment"}
+    found = []
+    lake_name = lakes.get(text_field(lake, "default_lakehouse") or "")
+    if (
+        lake_name is None
+        or text_field(lake, "default_lakehouse_name") != lake_name
+        or text_field(lake, "default_lakehouse_workspace_id") != ZERO_GUID
+    ):
+        found.append(
+            Problem(
+                entry.relative,
+                "lakehouse_binding",
+                "dependencies.lakehouse must name the logicalId and displayName "
+                "of a lakehouse in the folder and the all-zero workspace id",
+            )
+        )
+    if (
+        text_field(env, "environmentId") not in envs
+        or text_field(env, "workspaceId") != ZERO_GUID
+    ):
+        found.append(
+            Problem(
+                entry.relative,
+                "environment_binding",
+                "dependencies.environment must name the logicalId of an "
+                "environment in the folder and the all-zero workspace id",
+            )
+        )
+    return found
 
 
 def check_workspace(root: Path) -> list[Problem]:
@@ -233,6 +321,7 @@ def check_workspace(root: Path) -> list[Problem]:
         return [Problem(".", "unreadable", "cannot list folder")]
     problems: list[Problem] = []
     ids: dict[str, list[str]] = {}
+    seen: list[Seen] = []
     for child in children:
         if child.name.startswith("."):
             continue
@@ -246,7 +335,10 @@ def check_workspace(root: Path) -> list[Problem]:
                 Problem(relative_name(child, root), "symlink", "links are not followed")
             )
         elif stat.S_ISDIR(info.st_mode):
-            problems.extend(check_item(child, root, ids))
+            problems.extend(check_item(child, root, ids, seen))
+    for item in seen:
+        if item.kind == "Notebook" and item.source is not None:
+            problems.extend(binding_problems(item.source, seen))
     for paths in ids.values():
         if len(paths) > 1:
             for path in paths:

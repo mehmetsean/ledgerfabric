@@ -23,6 +23,7 @@ The queryset `qs_events` needs no entry in `parameter.yml`. Read in the fabric-c
 ```
 environment PPE
 publish Eventhouse eh_ledger
+publish Environment env_ledgerfabric
 publish KQLDatabase kdb_events
 publish Lakehouse ledger
 publish Notebook nb_bronze_load
@@ -70,7 +71,7 @@ fabric-cicd is pinned at 1.4.0 in the extra `deploy` and in the dev extra, and `
 
 ## Schedule file
 
-The format of `deploy/pl_ledger_daily.schedule.json` is not confirmed. The fields (`jobType`, `enabled`, a daily `configuration` with `times`, `startDateTime`, `endDateTime` and `localTimeZoneId`) are written without a sample from Fabric: no export and no API response was compared. The checker tests only our own rules: a file for each pipeline, with the file name and `item` in the same letter case as the pipeline folder, a known pipeline, `jobType` `Pipeline`, a boolean `enabled`, the type `Daily`, valid `HH:MM` times and a start before the end, both with a time zone offset or both without. Each problem names the file. The rule names are `missing`, `file_name`, `shape`, `unknown_key`, `item`, `job_type`, `enabled`, `type`, `zone`, `window` and `times`. Creating the schedule through the API is not coded.
+The format of `deploy/pl_ledger_daily.schedule.json` is not confirmed. The fields (`jobType`, `enabled`, a daily `configuration` with `times`, `startDateTime`, `endDateTime` and `localTimeZoneId`) are written without a sample from Fabric: no export and no API response was compared. The checker tests only our own rules: a file for each pipeline, with the file name and `item` in the same letter case as the pipeline folder, a known pipeline, `jobType` `Pipeline`, a boolean `enabled`, the type `Daily`, valid `HH:MM` times and a start before the end, both with a time zone offset or both without. Each problem names the file. The rule names are `missing`, `file_name`, `shape`, `unknown_key`, `item`, `job_type`, `enabled`, `type`, `zone`, `window` and `times`. Creating the schedule through the API is not coded. The schedule passes no parameters; the pipeline takes the batch from its trigger time, see [pipeline.md](pipeline.md).
 
 ## Deployment pipelines (portal and API, not coded)
 

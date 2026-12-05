@@ -1,13 +1,26 @@
 import json
 import os
+import shutil
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from item_tools import FILES, platform, write_item, write_platform
+from item_tools import (
+    ENV_ID,
+    FILES,
+    LAKE,
+    LAKE_ID,
+    ZERO,
+    meta,
+    notebook_text,
+    platform,
+    write_item,
+    write_platform,
+)
 from ledgerfabric import items
 from ledgerfabric.items import (
     ITEM_TYPES,
@@ -38,6 +51,7 @@ def test_repo_workspace_is_clean():
     folders = sorted(p.name for p in (ROOT / "workspace").iterdir())
     assert folders == [
         "eh_ledger.Eventhouse",
+        "env_ledgerfabric.Environment",
         "kdb_events.KQLDatabase",
         "ledger.Lakehouse",
         "nb_bronze_load.Notebook",
@@ -454,3 +468,215 @@ def test_unreadable_child_is_reported(tmp_path: Path, monkeypatch: pytest.Monkey
     assert ("a.Lakehouse", "unreadable") in [
         (p.path, p.rule) for p in check_workspace(tmp_path)
     ]
+
+
+LAKE_MESSAGE = (
+    "dependencies.lakehouse must name the logicalId and displayName "
+    "of a lakehouse in the folder and the all-zero workspace id"
+)
+ENV_MESSAGE = (
+    "dependencies.environment must name the logicalId of an "
+    "environment in the folder and the all-zero workspace id"
+)
+SOURCE = "a.Notebook/notebook-content.py"
+
+
+def bound(tmp_path: Path, text: str) -> list[Problem]:
+    folder = write_item(tmp_path, "a", "Notebook")
+    (folder / "notebook-content.py").write_text(text, encoding="utf-8")
+    return check_workspace(tmp_path)
+
+
+def test_a_bound_notebook_passes(tmp_path: Path):
+    assert bound(tmp_path, notebook_text()) == []
+
+
+def test_a_notebook_without_dependencies_fails_both_bindings(tmp_path: Path):
+    block = '# META {\n# META   "kernel_info": {"name": "synapse_pyspark"}\n# META }'
+    assert bound(tmp_path, notebook_text(block)) == [
+        Problem(SOURCE, "environment_binding", ENV_MESSAGE),
+        Problem(SOURCE, "lakehouse_binding", LAKE_MESSAGE),
+    ]
+
+
+OTHER = "9f1c2d3e-4b5a-4c6d-8e7f-0a1b2c3d4e5f"
+
+
+@pytest.mark.parametrize(
+    ("block", "rule"),
+    [
+        (meta(lake_id=OTHER), "lakehouse_binding"),
+        (meta(lake_id=LAKE_ID.upper()), "lakehouse_binding"),
+        (meta(name="ledger"), "lakehouse_binding"),
+        (meta(lake_id=ENV_ID), "lakehouse_binding"),
+        (meta().replace(ZERO, OTHER, 1), "lakehouse_binding"),
+        (meta(env_id=OTHER), "environment_binding"),
+        (meta(env_id=LAKE_ID), "environment_binding"),
+        (meta(env_id=ENV_ID.upper()), "environment_binding"),
+        (meta()[::-1].replace(ZERO[::-1], OTHER[::-1], 1)[::-1], "environment_binding"),
+    ],
+)
+def test_each_wrong_binding_value_is_reported(tmp_path: Path, block: str, rule: str):
+    found = [(p.path, p.rule) for p in bound(tmp_path, notebook_text(block))]
+    assert found == [(SOURCE, rule)]
+
+
+def test_a_missing_lakehouse_or_environment_item_fails_the_binding(tmp_path: Path):
+    write_item(tmp_path, "a", "Notebook")
+    (tmp_path / f"{LAKE}.Lakehouse" / ".platform").unlink()
+    (tmp_path / f"{LAKE}.Lakehouse").rmdir()
+    found = rules(tmp_path)
+    assert found == [(SOURCE, "lakehouse_binding")]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (
+            "# CELL ********************\n\nx = 1\n",
+            "the first marker is not a METADATA block",
+        ),
+        ("x = 1\n", "the first marker is not a METADATA block"),
+        (
+            '# METADATA ********************\n\n# META {\n# META   "a": \n# META }\n',
+            "the first META block is not valid JSON",
+        ),
+        (
+            '# METADATA ********************\n\n# META {"a": 1, "a": 2}\n',
+            "the first META block is not valid JSON",
+        ),
+        (
+            "# METADATA ********************\n\n# META [1]\n",
+            "the first META block is not a JSON object",
+        ),
+        (
+            "# METADATA ********************\n\nx = 1\n",
+            "the first META block is not valid JSON",
+        ),
+        (
+            "# METADATA ********************\n\n# META "
+            + "[" * 100000
+            + "]" * 100000
+            + "\n",
+            "the first META block is not valid JSON",
+        ),
+    ],
+)
+def test_a_broken_first_meta_block_is_one_problem(
+    tmp_path: Path, text: str, message: str
+):
+    assert bound(tmp_path, text) == [Problem(SOURCE, "notebook_meta", message)]
+
+
+def test_only_the_first_meta_block_is_read(tmp_path: Path):
+    text = (
+        "# METADATA ********************\n\n# META {}\n\n"
+        "# CELL ********************\n\nx = 1\n\n"
+        "# METADATA ********************\n\n" + meta() + "\n"
+    )
+    assert [p.rule for p in bound(tmp_path, text)] == [
+        "environment_binding",
+        "lakehouse_binding",
+    ]
+
+
+def test_a_notebook_source_that_is_not_utf8_is_one_problem(tmp_path: Path):
+    folder = write_item(tmp_path, "a", "Notebook")
+    (folder / "notebook-content.py").write_bytes(b"\xff\xfe")
+    assert check_workspace(tmp_path) == [
+        Problem(SOURCE, "notebook_meta", "cannot read the file as UTF-8")
+    ]
+
+
+def test_a_large_notebook_source_is_not_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    folder = write_item(tmp_path, "a", "Notebook")
+    limit = max(p.stat().st_size for p in tmp_path.glob("*/.platform"))
+    assert (folder / "notebook-content.py").stat().st_size > limit
+    monkeypatch.setattr(items, "MAX_FILE_BYTES", limit)
+    found = check_workspace(tmp_path)
+    assert Problem(SOURCE, "notebook_meta", "file is too large to read") in found
+    assert (SOURCE, "file_too_large") in [(p.path, p.rule) for p in found]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+def test_an_unreadable_notebook_source_is_one_problem(tmp_path: Path):
+    folder = write_item(tmp_path, "a", "Notebook")
+    source = folder / "notebook-content.py"
+    source.chmod(0)
+    try:
+        found = check_workspace(tmp_path)
+    finally:
+        source.chmod(0o644)
+    assert found == [Problem(SOURCE, "notebook_meta", "cannot read the file as UTF-8")]
+
+
+def test_every_shipped_notebook_fails_without_its_binding(tmp_path: Path):
+    root = tmp_path / "workspace"
+    shutil.copytree(ROOT / "workspace", root)
+    notebooks = sorted(root.glob("*.Notebook"))
+    assert len(notebooks) == 6
+    for folder in notebooks:
+        source = folder / "notebook-content.py"
+        text = source.read_text(encoding="utf-8")
+        source.write_text(text.replace('"dependencies"', '"other"'), encoding="utf-8")
+    found = {(p.path, p.rule) for p in check_workspace(root)}
+    expected = {
+        (f"{folder.name}/notebook-content.py", rule)
+        for folder in notebooks
+        for rule in ("environment_binding", "lakehouse_binding")
+    }
+    assert found == expected
+
+
+def test_fabric_cicd_replaces_the_shipped_binding_ids(tmp_path: Path) -> None:
+    from fabric_cicd import FabricWorkspace
+
+    lake_guid = "aaaaaaaa-1111-2222-3333-444444444444"
+    env_guid = "bbbbbbbb-1111-2222-3333-444444444444"
+    space = "cccccccc-1111-2222-3333-444444444444"
+    lake_logical = json.loads(
+        (ROOT / "workspace" / "ledger.Lakehouse" / ".platform").read_text("utf-8")
+    )["config"]["logicalId"]
+    env_logical = json.loads(
+        (ROOT / "workspace" / "env_ledgerfabric.Environment" / ".platform").read_text(
+            "utf-8"
+        )
+    )["config"]["logicalId"]
+    holder = SimpleNamespace(
+        workspace_id=space,
+        repository_items={
+            "Lakehouse": {
+                "ledger": SimpleNamespace(logical_id=lake_logical, guid=lake_guid)
+            },
+            "Environment": {
+                "env_ledgerfabric": SimpleNamespace(
+                    logical_id=env_logical, guid=env_guid
+                )
+            },
+        },
+    )
+    source = ROOT / "workspace" / "nb_bronze_load.Notebook" / "notebook-content.py"
+    text = source.read_text(encoding="utf-8")
+    text = FabricWorkspace._replace_logical_ids(holder, text)
+    text = FabricWorkspace._replace_workspace_ids(
+        holder, text, SimpleNamespace(type="Notebook")
+    )
+    copy = tmp_path / "notebook-content.py"
+    copy.write_text(text, encoding="utf-8")
+    data = items.first_meta(items.Entry("copy", copy, copy.stat().st_size))
+    assert isinstance(data, dict)
+    assert data["dependencies"] == {
+        "lakehouse": {
+            "default_lakehouse": lake_guid,
+            "default_lakehouse_name": "ledger",
+            "default_lakehouse_workspace_id": space,
+        },
+        "environment": {"environmentId": env_guid, "workspaceId": space},
+    }
+
+
+def test_a_marker_with_fewer_stars_is_read(tmp_path: Path):
+    text = notebook_text().replace("# METADATA ********************", "# METADATA ***")
+    assert bound(tmp_path, text) == []

@@ -5,13 +5,24 @@
 # META {
 # META   "kernel_info": {
 # META     "name": "synapse_pyspark"
+# META   },
+# META   "dependencies": {
+# META     "lakehouse": {
+# META       "default_lakehouse": "5b2f0c9e-3a41-4d7b-9c1e-6f8a2d4b7e10",
+# META       "default_lakehouse_name": "ledger",
+# META       "default_lakehouse_workspace_id": "00000000-0000-0000-0000-000000000000"
+# META     },
+# META     "environment": {
+# META       "environmentId": "8545befd-54c6-4261-98d1-0b9fef0bf335",
+# META       "workspaceId": "00000000-0000-0000-0000-000000000000"
+# META     }
 # META   }
 # META }
 
 # PARAMETERS CELL ********************
 
 batch_id = "batch_001_2025-01"
-schema_path = "Files/schema/tables.json"
+schema_path = "/lakehouse/default/Files/schema/tables.json"
 
 # METADATA ********************
 
