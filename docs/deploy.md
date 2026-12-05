@@ -23,6 +23,7 @@ The queryset `qs_events` needs no entry in `parameter.yml`. Read in the fabric-c
 ```
 environment PPE
 publish Eventhouse eh_ledger
+publish Environment env_ledgerfabric
 publish KQLDatabase kdb_events
 publish Lakehouse ledger
 publish Notebook nb_bronze_load
@@ -58,7 +59,7 @@ Limits of the checker:
 
 ## Text replacement model
 
-`replace_text(text, find, replace)` is a standalone model of a plain text replacement. Neither the plan nor `deploy` calls it, and it is not the fabric-cicd code. Both texts must be non-empty. Run twice it gives the same text when the replacement shares no character with the search text (property 6, a hypothesis test). The weaker rule "the replacement does not contain the search text" is not enough: replacing `ab` by `b` in `aab` gives `ab`, and a second run gives `b`. An empty replacement is refused for the same reason: removing `ab` from `aabb` gives `ab`, and a second run gives an empty text. Tests pin both examples. A replacement that contains the search text, such as `a` to `aa`, grows on every run.
+`replace_text(text, find, replace)` is a standalone model of a plain text replacement. Neither the plan nor `deploy` calls it, and it is not the fabric-cicd code. Both texts must be non-empty. Run twice it gives the same text when the replacement shares no character with the search text (`tests/test_deploy.py::test_property_6_model_is_idempotent_without_shared_characters`, a hypothesis test). The weaker rule "the replacement does not contain the search text" is not enough: replacing `ab` by `b` in `aab` gives `ab`, and a second run gives `b`. An empty replacement is refused for the same reason: removing `ab` from `aabb` gives `ab`, and a second run gives an empty text. `tests/test_deploy.py::test_replace_text_can_run_twice_when_the_result_forms_the_search_text` and `tests/test_deploy.py::test_an_empty_replacement_is_refused_because_it_is_not_idempotent` pin the two examples. A replacement that contains the search text, such as `a` to `aa`, grows on every run.
 
 ## Wrapper around fabric-cicd
 
@@ -70,11 +71,11 @@ fabric-cicd is pinned at 1.4.0 in the extra `deploy` and in the dev extra, and `
 
 ## Schedule file
 
-The format of `deploy/pl_ledger_daily.schedule.json` is not confirmed. The fields (`jobType`, `enabled`, a daily `configuration` with `times`, `startDateTime`, `endDateTime` and `localTimeZoneId`) are written without a sample from Fabric: no export and no API response was compared. The checker tests only our own rules: a file for each pipeline, with the file name and `item` in the same letter case as the pipeline folder, a known pipeline, `jobType` `Pipeline`, a boolean `enabled`, the type `Daily`, valid `HH:MM` times and a start before the end, both with a time zone offset or both without. Each problem names the file. The rule names are `missing`, `file_name`, `shape`, `unknown_key`, `item`, `job_type`, `enabled`, `type`, `zone`, `window` and `times`. Creating the schedule through the API is not coded.
+The format of `deploy/pl_ledger_daily.schedule.json` is not confirmed. The fields (`jobType`, `enabled`, a daily `configuration` with `times`, `startDateTime`, `endDateTime` and `localTimeZoneId`) are written without a sample from Fabric: no export and no API response was compared. The checker tests only our own rules: a file for each pipeline, with the file name and `item` in the same letter case as the pipeline folder, a known pipeline, `jobType` `Pipeline`, a boolean `enabled`, the type `Daily`, valid `HH:MM` times and a start before the end, both with a time zone offset or both without. Each problem names the file. The rule names are `missing`, `file_name`, `shape`, `unknown_key`, `item`, `job_type`, `enabled`, `type`, `zone`, `window` and `times`. Creating the schedule through the API is not coded. The schedule file holds no parameters, and with an empty `batch_id` the notebooks take the batch from the trigger time, see [pipeline.md](pipeline.md); what Fabric passes to a scheduled run is not checked on Fabric.
 
 ## Deployment pipelines (portal and API, not coded)
 
-Fabric deployment pipelines are a different tool from fabric-cicd. This section repeats what the Learn page https://learn.microsoft.com/en-us/fabric/cicd/deployment-pipelines/intro-to-deployment-pipelines describes; none of it is verified here. A pipeline has stages such as development, test and production, and a workspace is assigned to each stage. Content moves from one stage to the next in the portal or through the deployment pipelines REST API, and deployment rules change items such as data source or parameter values per stage. This repo describes these portal and API steps and does not code them. The Learn page marks some item types as preview, and https://learn.microsoft.com/en-us/fabric/data-warehouse/git-integration marks Warehouse Git integration as preview; the details may change.
+Fabric deployment pipelines are a different tool from fabric-cicd. This section repeats what the Learn page https://learn.microsoft.com/en-us/fabric/cicd/deployment-pipelines/intro-to-deployment-pipelines describes; none of it is verified here. A pipeline has stages such as development, test and production, and a workspace is assigned to each stage. Content moves from one stage to the next in the portal or through the deployment pipelines REST API, and deployment rules change items such as data source or parameter values per stage. This repo describes these portal and API steps and does not code them. The Warehouse Git integration page (https://learn.microsoft.com/en-us/fabric/data-warehouse/git-integration) marks Warehouse as preview; the details may change.
 
 | | fabric-cicd with `parameter.yml` | Deployment pipelines |
 | --- | --- | --- |

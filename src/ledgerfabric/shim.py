@@ -9,7 +9,9 @@ from delta import configure_spark_with_delta_pip
 from pyspark.sql import SparkSession
 
 MARKER = re.compile(r"^# (METADATA|CELL|PARAMETERS CELL) \*+$", re.MULTILINE)
-PATH_PREFIX = re.compile(r"""(?<=["'])(Tables|Files)(?=["'/])""")
+PATH_PREFIX = re.compile(
+    r"""(?<=["'])(?:/lakehouse/default/)?(Tables|Files)(?=["'/])"""
+)
 
 
 class NotebookError(Exception):

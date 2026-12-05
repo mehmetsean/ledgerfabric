@@ -361,8 +361,8 @@ def test_realtime_page_states_the_rules_forms_and_numbers_of_the_code() -> None:
     assert "three DuckDB queries" in page
     notebook = read("workspace/nb_stream_events.Notebook/notebook-content.py")
     assert f"delay_seconds = {DELAY_SECONDS}\n" in notebook
-    assert "Twelve items in `workspace/`" in read("README.md")
-    assert len(list((ROOT / "workspace").glob("*/.platform"))) == 12
+    assert "Thirteen items in `workspace/`" in read("README.md")
+    assert len(list((ROOT / "workspace").glob("*/.platform"))) == 13
 
 
 def test_public_docs_hold_no_runner_or_owner_notes() -> None:

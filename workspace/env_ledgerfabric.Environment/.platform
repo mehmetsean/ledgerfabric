@@ -1,0 +1,12 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "Environment",
+    "displayName": "env_ledgerfabric",
+    "description": "Spark settings and the ledgerfabric package for the notebooks"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "8545befd-54c6-4261-98d1-0b9fef0bf335"
+  }
+}

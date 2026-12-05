@@ -220,8 +220,8 @@ def test_search_text_must_be_in_the_item(root: Path) -> None:
     data["find_replace"][0]["find_value"] = "text that is in no file"
     assert found(check_parameters(data, root)) == [("find_replace[0]", "not_found")]
     data = good()
-    data["find_replace"][0]["item_name"] = "nb_gold_build"
-    data["find_replace"][0]["item_type"] = "Notebook"
+    data["find_replace"][0]["item_name"] = "eh_ledger"
+    data["find_replace"][0]["item_type"] = "Eventhouse"
     assert found(check_parameters(data, root)) == [("find_replace[0]", "not_found")]
 
 
@@ -548,6 +548,7 @@ def test_plan_lines_for_both_environments_match_hand_derived_text() -> None:
         assert checked_plan(WORKSPACE, good(), env) == [
             f"environment {env}",
             "publish Eventhouse eh_ledger",
+            "publish Environment env_ledgerfabric",
             "publish KQLDatabase kdb_events",
             "publish Lakehouse ledger",
             "publish Notebook nb_bronze_load",
@@ -696,6 +697,7 @@ def test_deploy_publishes_with_the_expected_arguments() -> None:
                 "repository_directory": str(WORKSPACE),
                 "item_type_in_scope": [
                     "DataPipeline",
+                    "Environment",
                     "Eventhouse",
                     "KQLDatabase",
                     "KQLQueryset",

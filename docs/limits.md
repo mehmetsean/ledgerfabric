@@ -6,8 +6,8 @@ The detailed limits of ledgerfabric. The short list is in the [README](../README
 
 ## Item folders and notebooks
 
-- The item checker follows the Microsoft Learn pages listed in [docs/adr/0001-item-layout-checker.md](adr/0001-item-layout-checker.md). It has not been compared with a real export. The Warehouse folder layout is checked only loosely, and folders that hold items are not supported.
-- The notebook cell markers are written from memory of the Fabric style, see [docs/adr/0002-notebook-source-format.md](adr/0002-notebook-source-format.md).
+- The item checker is modeled on the Microsoft Learn pages listed in [docs/adr/0001-item-layout-checker.md](adr/0001-item-layout-checker.md). It has not been compared with a real export. The Warehouse folder layout is checked only loosely, and folders that hold items are not supported.
+- The notebook cell markers are modeled on the Fabric style and are not checked against a real export, see [docs/adr/0002-notebook-source-format.md](adr/0002-notebook-source-format.md).
 - The local Delta version is 4.1.0, see [docs/adr/0013-local-stack-pin.md](adr/0013-local-stack-pin.md).
 
 ## Lakehouse
@@ -32,6 +32,7 @@ The detailed limits of ledgerfabric. The short list is in the [README](../README
 ## Pipeline and deploy
 
 - The pipeline `parameters` block and the `TridentNotebook` and `Fail` activity shapes are written from the Microsoft Learn definition pages and the Data Factory style; they are not confirmed by an export or by a Fabric run, see [pipeline.md](pipeline.md) and [docs/adr/0007-pipeline-json-validator.md](adr/0007-pipeline-json-validator.md).
+- The proof script has never run on Microsoft Fabric, so no run has passed the pipeline step there. Its request shapes are read from Microsoft Learn pages or not confirmed at all. A failed environment publish would stop it at the deploy step. The environment asks for the Fabric runtime with the Python and Spark versions of the local stack, and its wheel leaves out the Spark stack requirements that the runtime provides; the runtime versions, their source and the Delta version gap are in [proof.md](proof.md). The environment format, the library install and the Spark and Delta API compatibility are not checked on Fabric.
 - The schedule file format is not confirmed by Fabric. A test runs the offline validator of fabric-cicd 1.4.0 on `parameter.yml` for PPE and PROD; no deploy confirms the file. The deploy wrapper never ran against a real workspace, see [deploy.md](deploy.md).
 
 ## Warehouse

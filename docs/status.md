@@ -26,6 +26,7 @@ Nothing has run on Microsoft Fabric. The same list is on the demo pages, as a ta
 - Pipeline schedule on Microsoft Fabric: not run
 - Pipeline on Microsoft Fabric: not run
 - Notebooks on Microsoft Fabric: not run
+- Environment with the package wheel on Microsoft Fabric: not run
 - Warehouse DDL on a Fabric Warehouse: not run
 - dw.usp_load_ledger execution: not run
 - DatabaseSchema.kql commands: not run

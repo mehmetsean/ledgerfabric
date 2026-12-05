@@ -2,6 +2,7 @@ import csv
 import json
 import re
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -466,3 +467,26 @@ def test_a_passed_quality_step_reports_zero_rows(good_run: GoodRun) -> None:
     _, _, runs = good_run
     record = next(r for r in runs[-1].records if r.activity == "nb_quality")
     assert (record.status, record.rows) == ("Succeeded", 0)
+
+
+def test_a_run_without_parameters_loads_the_batch_of_the_trigger_day(
+    spark: SparkSession, source_dir: Path, tmp_path: Path
+) -> None:
+    root = new_lake(tmp_path)
+    first = split_batches(source_dir, seed=42)[0][0]
+    day = Batch(20250115, "batch_20250115", first.columns, first.rows)
+    write_batch_files(day, root / "Files" / "batches")
+    runner = make_runner(WORKSPACE, root, spark)
+    procedure = make_procedure_runner(WORKSPACE, root, spark, TWIN)
+    moment = datetime(2025, 1, 15, 6, 0, tzinfo=UTC)
+    run = run_local(PIPELINE, {}, runner, run_procedure=procedure, trigger_time=moment)
+    seen = {
+        r.activity: r.status for r in run.records if not r.activity.startswith("fail")
+    }
+    assert set(seen.values()) == {"Succeeded"}
+    assert len(seen) == 5
+    bronze = next(r for r in run.records if r.activity == "nb_bronze_load")
+    total = sum(len(rows) for rows in first.rows.values())
+    assert total > 0
+    assert bronze.rows == total
+    assert run.exit_code == 0

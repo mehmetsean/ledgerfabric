@@ -74,13 +74,13 @@ def make_runner(workspace: Path, root: Path, spark: SparkSession) -> Runner:
                 f"no notebook with id {clean(notebook_id)} in the workspace"
             )
         try:
-            run_notebook(folder, root, spark, params)
+            scope = run_notebook(folder, root, spark, params)
         except Exception as error:
             raise PipelineError(hide_root(str(error), root)) from error
         prefix = LAYERS.get(folder.name.removesuffix(".Notebook"))
         if prefix is None:
             return 0
-        return count_rows(spark, root, prefix, params.get("batch_id"))
+        return count_rows(spark, root, prefix, str(scope["batch_id"]))
 
     return run
 

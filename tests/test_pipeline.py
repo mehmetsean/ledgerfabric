@@ -5,6 +5,7 @@ import random
 import re
 import time
 import types
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from ledgerfabric.pipeline import (
     MAX_ACTIVITIES,
     MAX_BYTES,
     MAX_DEPENDS,
+    TRIGGER_EXPR,
     PipelineError,
     PipelineRun,
     check,
@@ -552,7 +554,7 @@ def test_a_plain_notebook_parameter_is_passed(spec: Any, passed: Any) -> None:
 def test_step_refuses_a_malformed_parameter() -> None:
     item = task("a")
     item["typeProperties"]["parameters"] = {"batch_id": {"type": "string"}}
-    record = step(item, {"batch_id": "b1"}, Fake(), None)
+    record = step(item, {"batch_id": "b1"}, Fake(), None, trigger="")
     assert record.status == "Failed"
     assert record.message == ("parameter needs a text, number or true or false value")
 
@@ -951,7 +953,7 @@ def test_unsupported_expression_fails_the_step() -> None:
 def test_a_failing_fail_message_keeps_the_trace() -> None:
     item = fail("fa", "a")
     item["typeProperties"]["message"] = "x @{pipeline().parameters.nope}"
-    record = step(item, {}, Fake())
+    record = step(item, {}, Fake(), trigger="")
     assert record.status == "Failed"
     assert record.error_code == "E1"
     assert record.message == "'nope'"
@@ -1124,7 +1126,7 @@ def test_procedure_failure_takes_its_failure_branch() -> None:
 
 def test_procedure_step_without_a_runner_fails_the_step() -> None:
     item = acts(with_procedure())[4]
-    record = step(item, {}, Fake())
+    record = step(item, {}, Fake(), trigger="")
     assert (record.status, record.message) == ("Failed", "no procedure runner")
 
 
@@ -1257,13 +1259,13 @@ def test_supported_forms_pass_and_fill() -> None:
 def test_fill_text_refuses_leftovers_when_called_directly() -> None:
     item = fail("fa", "a")
     item["typeProperties"]["message"] = "x @pipeline().parameters.p"
-    record = step(item, {"p": "1"}, Fake())
+    record = step(item, {"p": "1"}, Fake(), trigger="")
     assert record.status == "Failed"
     assert record.message == "unsupported expression: x @pipeline().parameters.p"
     assert record.error_code == "E1"
     item = task("a")
     item["typeProperties"]["parameters"] = {"p": "@{pipeline().parameters.p.y}"}
-    record = step(item, {"p": "1"}, Fake())
+    record = step(item, {"p": "1"}, Fake(), trigger="")
     assert record.message == "unsupported expression: @{pipeline().parameters.p.y}"
 
 
@@ -1291,3 +1293,81 @@ def test_a_given_trace_is_the_run_record_list() -> None:
     run = run_local(good(), {}, Fake(), trace)
     assert run.records is trace
     assert len(trace) == 4
+
+
+TRIGGERED = {"value": {"value": TRIGGER_EXPR, "type": "Expression"}, "type": "string"}
+
+
+def test_the_repo_pipeline_passes_the_trigger_time_and_an_empty_default() -> None:
+    data = json.loads(PIPELINE.read_text(encoding="utf-8"))
+    assert data["properties"]["parameters"]["batch_id"] == {
+        "type": "string",
+        "defaultValue": "",
+    }
+    notebooks = [a for a in acts(data) if a["type"] == "TridentNotebook"]
+    assert len(notebooks) == 4
+    for item in notebooks:
+        given = item["typeProperties"]["parameters"]
+        assert given["trigger_time"] == TRIGGERED
+        assert given["batch_id"]["value"]["value"] == "@pipeline().parameters.batch_id"
+
+
+def test_the_trigger_time_is_passed_in_utc() -> None:
+    data = good()
+    acts(data)[0]["typeProperties"]["parameters"]["trigger_time"] = TRIGGERED
+    assert validate(data) == []
+    fake = Fake()
+    east = timezone(timedelta(hours=5))
+    run_local(data, {}, fake, trigger_time=datetime(2027, 1, 2, 3, 4, 5, tzinfo=east))
+    assert fake.calls[0] == (
+        "id-a",
+        {"batch_id": "b1", "trigger_time": "2027-01-01T22:04:05Z"},
+    )
+    assert fake.calls[1] == ("id-b", {"batch_id": "b1"})
+
+
+def test_a_naive_trigger_time_is_refused() -> None:
+    data = good()
+    acts(data)[0]["typeProperties"]["parameters"]["trigger_time"] = TRIGGERED
+    fake = Fake()
+    message = "trigger_time has no time zone; pass an aware datetime"
+    with pytest.raises(PipelineError, match=f"^{re.escape(message)}$"):
+        run_local(data, {}, fake, trigger_time=datetime(2027, 1, 2, 3, 4, 5))
+    assert fake.calls == []
+
+
+def test_the_trigger_time_defaults_to_now() -> None:
+    data = good()
+    acts(data)[0]["typeProperties"]["parameters"]["trigger_time"] = TRIGGERED
+    fake = Fake()
+    before = datetime.now(UTC).replace(microsecond=0)
+    run_local(data, {}, fake)
+    after = datetime.now(UTC)
+    shown = fake.calls[0][1]["trigger_time"]
+    assert re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", shown
+    )
+    moment = datetime.strptime(shown, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    assert before <= moment <= after
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "@pipeline().TriggerTime.x",
+        "@pipeline().triggertime",
+        "x @pipeline().TriggerTime",
+        "@{pipeline().TriggerTime}",
+    ],
+)
+def test_other_trigger_time_forms_are_refused(text: str) -> None:
+    data = good()
+    acts(data)[0]["typeProperties"]["parameters"]["trigger_time"] = text
+    assert validate(data) == [f"activity a has an unsupported expression: {text}"]
+
+
+def test_the_trigger_time_is_refused_in_a_fail_message() -> None:
+    data = good()
+    acts(data)[2]["typeProperties"]["message"] = TRIGGER_EXPR
+    text = TRIGGER_EXPR
+    assert validate(data) == [f"activity fa has an unsupported expression: {text}"]

@@ -49,6 +49,31 @@ def test_map_paths():
     )
 
 
+def test_map_paths_maps_the_default_lakehouse_mount():
+    source = (
+        "a = '/lakehouse/default/Files/schema/t.json'; "
+        'b = "/lakehouse/default/Tables/x"; c = "/lakehouse/other/Files/x"'
+    )
+    assert map_paths(source, Path("/r")) == (
+        "a = '/r/Files/schema/t.json'; "
+        'b = "/r/Tables/x"; c = "/lakehouse/other/Files/x"'
+    )
+
+
+def test_repo_notebooks_read_the_schema_through_the_mount():
+    found = 0
+    for source in sorted(NOTEBOOKS.glob("*.Notebook/notebook-content.py")):
+        text = source.read_text(encoding="utf-8")
+        params = read_parameters(text)
+        if "schema_path" in params:
+            found += 1
+            assert (
+                params["schema_path"] == "/lakehouse/default/Files/schema/tables.json"
+            )
+        assert 'Path("Files' not in text and "Path('Files" not in text
+    assert found == 3
+
+
 def test_read_cells_skips_metadata():
     cells = read_cells(SOURCE)
     assert [kind for kind, _ in cells] == ["PARAMETERS CELL", "CELL"]

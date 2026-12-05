@@ -11,12 +11,14 @@ from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
+from ledgerfabric.batches import pick_batch
 from ledgerfabric.items import no_duplicates
 from ledgerfabric.pipeline import clean
 from ledgerfabric.session import refuse_lax_casts, refuse_skipping
 
 ROW_HASH = "_row_hash"
 BATCH_SEQ = "_batch_seq"
+BATCH_NAME = "_batch_id"
 NULL_MARK = "-"
 OTHER_VALUES = (
     "Spark reads other values than the file holds, check quotes and line ends"
@@ -40,6 +42,10 @@ class BatchFileError(Exception):
 
 
 class BadValueError(Exception):
+    pass
+
+
+class BatchOrderError(Exception):
     pass
 
 
@@ -130,6 +136,43 @@ def csv_frame(spark: SparkSession, source: str) -> DataFrame:
     reader = reader.option("quote", '"').option("escape", '"')
     reader = reader.option("multiLine", True).option("mode", "FAILFAST")
     return reader.csv(source)
+
+
+def refuse_older(
+    spark: SparkSession, paths: list[str], batch_id: str, sequence: int
+) -> None:
+    newest: int | None = None
+    names: set[str] = set()
+    for path in paths:
+        if not DeltaTable.isDeltaTable(spark, path):
+            continue
+        frame = spark.read.format("delta").load(path)
+        top = frame.agg(F.max(BATCH_SEQ)).collect()[0][0]
+        if top is None or (newest is not None and top < newest):
+            continue
+        if newest is None or top > newest:
+            newest, names = top, set()
+        if BATCH_NAME in frame.columns:
+            stored = frame.filter(F.col(BATCH_SEQ) == top).select(BATCH_NAME)
+            names |= {row[0] for row in stored.distinct().collect()}
+    if newest is not None and sequence < newest:
+        raise BatchOrderError(
+            f"batch {clean(batch_id, 80)} has sequence {sequence}, below the"
+            f" newest loaded sequence {newest}; load batches in order"
+        )
+    others = sorted(names - {batch_id})
+    if sequence == newest and others:
+        raise BatchOrderError(
+            f"batch {clean(batch_id, 80)} has sequence {sequence}, the same as"
+            f" the loaded batch {clean(others[0], 80)}; give it a new sequence"
+        )
+
+
+def write_bronze(frame: DataFrame, path: str, batch_id: str) -> None:
+    pick_batch(batch_id)
+    writer = frame.write.format("delta").mode("overwrite")
+    writer = writer.option("replaceWhere", f"_batch_id = '{batch_id}'")
+    writer.save(path)
 
 
 def check_header(header: list[str], columns: list[str]) -> None:

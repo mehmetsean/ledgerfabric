@@ -20,6 +20,11 @@
 - Third-party notices list the packages the dependencies need, the downloaded jars and the CI tools.
 - The benchmark scripts refuse a `--work` folder they cannot write, `benchmarks/run.py` says when its data folder is already used, and the demo reports an `--out` path it cannot write in an error line; the number check sees number words next to an underscore or a digit and refuses merge or full reload times below 1 second.
 - Proof script for a real Fabric workspace (`python -m ledgerfabric.proof`, `make proof-plan`): a dry run plan and a run behind `--execute`, tested against a fake Fabric service only; never run on Fabric.
+- Every notebook binds the lakehouse `ledger` and the new environment `env_ledgerfabric` in its first metadata block, the item checker reports a notebook without these bindings, and the notebooks read the table spec from `/lakehouse/default/Files`. Not checked on Fabric.
+- `make proof-files` builds the package wheel into a copy of the workspace folder and the batch files for a proof run; the proof run reads row counts from the Delta logs through OneLake and passes the batch id when it starts the pipeline; the wheel in the environment leaves out the pyspark, delta-spark and py4j requirements. Never run on Fabric.
+- The bronze load replaces the rows of its batch on a rerun instead of adding them again.
+- A trigger time offset with hours above 23 or minutes above 59 is refused.
+- The pipeline passes its trigger time to the notebooks, and with an empty `batch_id` (the new default) they load the batch named after the UTC day of the trigger time; a batch older than the newest loaded one is refused. Not checked on Fabric.
 - README: a short summary, a data flow diagram, a status line for the built version, the setup needs (uv, JDK) before the steps and where CI runs; the detailed limits moved to docs/limits.md, which the number check also reads, and the list of what ran locally and what did not run moved to docs/status.md.
 - README and docs/benchmark.md say the merge against full reload times come from a commit before the row hash and merge sequence change; the number check reads that from git.
 - docs/warehouse.md and docs/limits.md state that three dimensions are built from open items and keep paid keys, and that `fct_gl_line` holds trial balance rows.

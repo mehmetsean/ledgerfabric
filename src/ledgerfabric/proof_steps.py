@@ -167,11 +167,12 @@ def upload_files(
     return len(files)
 
 
-def start_job(ctx: Context, space: str, pipeline: str) -> tuple[str, int]:
+def start_job(ctx: Context, space: str, pipeline: str, batch: str) -> tuple[str, int]:
     url = (
         f"{FABRIC}/workspaces/{space}/items/{pipeline}/jobs/instances?jobType=Pipeline"
     )
-    reply = call(ctx, "POST", url, "start pipeline", (202,))
+    body = {"executionData": {"parameters": {"batch_id": batch}}}
+    reply = call(ctx, "POST", url, "start pipeline", (202,), body=body)
     where = reply.headers.get("location", "")
     expected = f"/v1/workspaces/{space}/items/{pipeline}/jobs/instances/"
     try:

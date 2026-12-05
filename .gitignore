@@ -12,3 +12,4 @@ derby.log
 /out/
 .env
 .env.*
+*.whl

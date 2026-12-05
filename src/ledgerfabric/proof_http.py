@@ -43,6 +43,15 @@ class ProofError(Exception):
     pass
 
 
+def say(out: TextIO, line: str) -> None:
+    try:
+        print(line, file=out, flush=True)
+    except UnicodeEncodeError:
+        say(out, line.encode("ascii", "backslashreplace").decode("ascii"))
+    except (OSError, ValueError):
+        pass
+
+
 @dataclass(frozen=True)
 class Request:
     method: str

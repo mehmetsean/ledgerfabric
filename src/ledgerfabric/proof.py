@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 
+from ledgerfabric.batches import batch_sequence
 from ledgerfabric.deploy import (
     ENVIRONMENTS,
     Api,
@@ -21,12 +22,13 @@ from ledgerfabric.deploy import (
     item_folders,
     load_named,
     parse_json,
-    pipeline_value,
     real_api,
 )
 from ledgerfabric.items import GUID
 from ledgerfabric.monitor import CleanParser
 from ledgerfabric.pipeline import clean
+from ledgerfabric.proof_build import wheel_problem
+from ledgerfabric.proof_counts import counts_verdict, expected_counts, row_counts
 from ledgerfabric.proof_http import (
     Context,
     FabricCredential,
@@ -34,6 +36,7 @@ from ledgerfabric.proof_http import (
     ProofError,
     Tokens,
     Transport,
+    say,
 )
 from ledgerfabric.proof_steps import (
     DATABASE,
@@ -82,7 +85,6 @@ LAKEHOUSE = "ledger"
 PIPELINE = "pl_ledger_daily"
 EVENTHOUSE = "eh_ledger"
 QUERYSET = "qs_events"
-BATCH_KEY = "$.properties.parameters.batch_id.defaultValue"
 STEPS = (
     "create workspace",
     "deploy",
@@ -94,7 +96,7 @@ STEPS = (
     "delete workspace",
     "write evidence",
 )
-NOT_CODED = "needs a TDS client for the SQL endpoint; not coded"
+COUNTS = "row counts from the Delta logs of the lakehouse tables through OneLake"
 NOTICE = (
     "Synthetic data. All rights reserved by Mehmet Tuzunkan. You may view this "
     "file and run the code to evaluate it. Commercial use needs a paid license: "
@@ -132,18 +134,7 @@ def expected_items(root: Path) -> set[tuple[str, str]]:
     return {(f.suffix.removeprefix("."), f.stem) for f in item_folders(root)}
 
 
-def batch_id(root: Path) -> str:
-    folder = root / f"{PIPELINE}.DataPipeline"
-    try:
-        value = pipeline_value(folder, BATCH_KEY)
-    except KeyError:
-        raise DeployError("the pipeline has no batch_id default") from None
-    if not isinstance(value, str) or not SEGMENT.fullmatch(value):
-        raise DeployError("the batch_id default is not a plain folder name")
-    return value
-
-
-def collect_files(folder: Path, batch: str) -> list[tuple[str, Path]]:
+def collect_files(folder: Path) -> tuple[list[tuple[str, Path]], str]:
     found: list[tuple[str, Path]] = []
     total = 0
     stack: list[tuple[Path, str, int]] = [(folder, "", 0)]
@@ -184,14 +175,25 @@ def collect_files(folder: Path, batch: str) -> list[tuple[str, Path]]:
                     f"{MAX_TOTAL_BYTES} bytes"
                 )
     names = sorted(rel for rel, _ in found)
-    batch_files = [n for n in names if n.startswith(f"batches/{batch}/")]
-    if "schema/tables.json" not in names or not any(
-        n.endswith(".csv") for n in batch_files
+    folders = {
+        n.split("/")[1] for n in names if n.count("/") >= 2 and n.startswith("batches/")
+    }
+    batch = folders.pop() if len(folders) == 1 else ""
+    csv_files = [
+        n for n in names if n.startswith(f"batches/{batch}/") and n.endswith(".csv")
+    ]
+    if (
+        "schema/tables.json" not in names
+        or folders
+        or batch_sequence(batch) is None
+        or not csv_files
     ):
         raise ProofError(
-            f"--files needs schema/tables.json and CSV files in batches/{batch}/"
+            "--files needs schema/tables.json and one folder batches/<batch_id>/"
+            " with CSV files, named batch_<1 to 7 digits> with an optional"
+            " _YYYY-MM, or batch_<YYYYMMDD>"
         )
-    return sorted(found)
+    return sorted(found), batch
 
 
 def read_credentials(environ: Mapping[str, str]) -> dict[str, str]:
@@ -271,21 +273,13 @@ class Run:
     job: dict[str, Any] | None = None
     runs: list[dict[str, Any]] | None = None
     kql: list[dict[str, Any]] | None = None
+    counts: list[dict[str, Any]] | None = None
 
     def mark(self, step: str, status: str, detail: str) -> None:
         self.steps[step] = Step(step, status, detail)
 
     def passed(self) -> bool:
-        return all(s.status in ("ok", "not coded") for s in self.steps.values())
-
-
-def say(out: TextIO, line: str) -> None:
-    try:
-        print(line, file=out, flush=True)
-    except UnicodeEncodeError:
-        say(out, line.encode("ascii", "backslashreplace").decode("ascii"))
-    except (OSError, ValueError):
-        pass
+        return all(s.status == "ok" for s in self.steps.values())
 
 
 @dataclass
@@ -297,6 +291,8 @@ class Setup:
     files: list[str]
     queries: list[tuple[str, str]]
     evidence: Path
+    expected: dict[str, int | None]
+    batch: str
 
 
 def run_steps(ctx: Context, run: Run, setup: Setup, api: Api) -> None:
@@ -323,7 +319,7 @@ def run_steps(ctx: Context, run: Run, setup: Setup, api: Api) -> None:
         run.mark(current, "ok", f"{count} files")
         current = "run pipeline"
         pipeline = item_id(items, "DataPipeline", PIPELINE)
-        job, wait = start_job(ctx, run.space, pipeline)
+        job, wait = start_job(ctx, run.space, pipeline, setup.batch)
         say(ctx.out, f"started pipeline job {job}")
         run.job = poll_job(ctx, run.space, pipeline, job, wait)
         status = run.job["status"]
@@ -332,7 +328,13 @@ def run_steps(ctx: Context, run: Run, setup: Setup, api: Api) -> None:
         run.runs = activity_runs(ctx, run.space, job, run.started)
         good, detail = runs_verdict(run.runs)
         run.mark(current, "ok" if good else "failed", detail)
-        run.mark("row counts", "not coded", NOT_CODED)
+        current = "row counts"
+        try:
+            run.counts = row_counts(ctx, run.space, lakehouse, setup.expected)
+            good, detail = counts_verdict(run.counts)
+            run.mark(current, "ok" if good else "failed", detail)
+        except ProofError as error:
+            run.mark(current, "failed", str(error))
         current = "kql queries"
         eventhouse = item_id(items, "Eventhouse", EVENTHOUSE)
         run.kql = run_queries(ctx, run.space, eventhouse, setup.queries)
@@ -403,8 +405,7 @@ def finish(ctx: Context, run: Run, setup: Setup) -> None:
         run.mark("write evidence", "failed", str(error))
     for step in run.steps.values():
         say(ctx.out, f"{step.name}: {step.status} {clean(step.detail, 200)}".rstrip())
-    verdict = "coded steps passed" if run.passed() else "failed"
-    say(ctx.out, f"result: {verdict}; not coded: row counts through the SQL endpoint")
+    say(ctx.out, f"result: {'passed' if run.passed() else 'failed'}")
     if stopped is not None:
         raise stopped
 
@@ -441,14 +442,13 @@ def runs_record(runs: list[dict[str, Any]] | None) -> object:
 
 def evidence_files(run: Run) -> dict[str, str]:
     steps = [vars(step) for step in run.steps.values() if step.name in STEPS[:-1]]
-    rows = {"status": "not coded", "reason": NOT_CODED}
     lines = [NOTICE, "Screenshots to take by hand during the run:"]
     lines += [f"[ ] {item}" for item in SCREENSHOTS]
     return {
         "steps.json": as_json({"workspace": run.name, "steps": steps}),
         "job_status.json": as_json(job_record(run.job)),
         "activity_runs.json": as_json(runs_record(run.runs)),
-        "row_counts.json": as_json(rows),
+        "row_counts.json": as_json(run.counts),
         "kql_results.json": as_json(run.kql),
         "screenshots.txt": "\n".join(lines) + "\n",
     }
@@ -467,16 +467,17 @@ def expected_rows(queries: list[tuple[str, str]]) -> str:
 def plan_lines(root: Path, environment: str) -> list[str]:
     queries = load_queries(root)
     rows = expected_rows(queries)
-    batch = batch_id(root)
     return [
         "dry run: nothing is sent and no credential is read",
         f"1 create workspace {PREFIX}<16 hex digits> on FABRIC_CAPACITY_ID",
         f"2 deploy {root.name}/ with fabric-cicd for environment {environment}",
         f"3 upload --files to the Files folder of lakehouse {LAKEHOUSE}"
-        f" (needs schema/tables.json and batches/{batch}/)",
-        f"4 run pipeline {PIPELINE} (jobType Pipeline) with its defaults, poll for"
-        f" up to {int(JOB_DEADLINE // 60)} minutes, read the activity runs",
-        f"5 row counts through the SQL endpoint: {NOT_CODED}",
+        " (needs schema/tables.json and one folder batches/<batch_id>/)",
+        f"4 run pipeline {PIPELINE} (jobType Pipeline) with batch_id set to"
+        f" <batch_id>, poll for up to {int(JOB_DEADLINE // 60)} minutes, read the"
+        " activity runs",
+        f"5 {COUNTS}: bronze and silver against batches/<batch_id>/,"
+        " gold tables must exist",
         f"6 run the {len(queries)} queries of {QUERYSET} on {DATABASE} and expect"
         f" {rows} rows (no step loads events)",
         "7 delete the workspace in a finally block and confirm it is gone",
@@ -545,10 +546,13 @@ def prepare(args: argparse.Namespace, hooks: Hooks) -> tuple[dict[str, str], Set
         items = expected_items(args.workspace)
         queries = load_queries(args.workspace)
         expected_rows(queries)
-        batch = batch_id(args.workspace)
     except DeployError as error:
         raise ProofError(f"workspace check failed: {error}") from None
-    files = collect_files(args.files, batch)
+    problem = wheel_problem(args.workspace)
+    if problem is not None:
+        raise ProofError(problem)
+    files, batch = collect_files(args.files)
+    expected = expected_counts(args.files, batch)
     check_evidence(args.evidence)
     setup = Setup(
         args.workspace,
@@ -558,6 +562,8 @@ def prepare(args: argparse.Namespace, hooks: Hooks) -> tuple[dict[str, str], Set
         [rel for rel, _ in files],
         queries,
         args.evidence,
+        expected,
+        batch,
     )
     return creds, setup
 
