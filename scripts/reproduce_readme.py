@@ -2,6 +2,7 @@ import csv
 import inspect
 import math
 import re
+import subprocess
 import sys
 import tempfile
 from collections import defaultdict
@@ -56,8 +57,12 @@ NUMBER = re.compile(
     rf"\d+|(?<!{LETTER})(?:{'|'.join(WORDS + MORE_WORDS)})(?!{LETTER})",
     re.IGNORECASE,
 )
-ADR_PATH = re.compile(r"(?:docs/)?adr/\d{4}-[a-z0-9-]+\.md")
+ADR_PATH = re.compile(r"(?<![\w/.])(?:docs/)?adr/\d{4}-[a-z0-9-]+\.md")
 Record = dict[str, Any]
+GitResult = tuple[int, str] | None
+Git = Callable[[list[str]], GitResult]
+HASH_CHANGE = "351a62b"
+LAKEHOUSE = "src/ledgerfabric/lakehouse.py"
 Rule = tuple[Callable[[Any], bool], str]
 SHORTEST_NOTE = (
     "The check refuses a recorded merge or full reload time below "
@@ -408,21 +413,59 @@ def timing_sentence(record: Record) -> str:
     return f"In the recorded run{busy}, {'; '.join(parts)}."
 
 
-def record_note(record: Record) -> str:
+def run_git(args: list[str]) -> GitResult:
+    try:
+        done = subprocess.run(
+            ["git", *args],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.returncode, done.stdout
+
+
+def merge_changed_since(commit: str, git: Git | None = None) -> bool | None:
+    call = git or run_git
+    ancestor = call(["merge-base", "--is-ancestor", commit, HASH_CHANGE])
+    later = call(["log", "--oneline", f"{commit}..HEAD", "--", LAKEHOUSE])
+    if ancestor is None or later is None:
+        return None
+    if ancestor[0] not in (0, 1) or later[0] != 0:
+        return None
+    return ancestor[0] == 0 and later[1].strip() != ""
+
+
+def record_note(record: Record, changed: bool | None) -> str:
     commit = record["commit"]
+    if changed is False:
+        return f"These times come from the code of commit {commit}."
     return (
         f"These times come from the code of commit {commit}, before the row hash "
         "and the merge sequence rule changed, and were not measured again: "
-        f"`git log --oneline {commit}..HEAD -- src/ledgerfabric/lakehouse.py` lists "
-        "the later changes."
+        f"`git log --oneline {commit}..HEAD -- {LAKEHOUSE}` lists the later changes."
     )
+
+
+def git_note(commit: str, changed: bool | None) -> list[str]:
+    if changed is not None:
+        return []
+    return [
+        f"not checked: git cannot tell if commit {clean(commit)} comes before the "
+        "row hash change, so that part of the record note was not compared"
+    ]
 
 
 def order_count(root: Path) -> int:
     return test_value(root, "tests/test_properties.py", r"^COUNT = (\d+)$")
 
 
-def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
+def readme_claims(
+    root: Path, record: Record, data: DataNumbers, changed: bool | None
+) -> list[str]:
     items = len(list((root / "workspace").glob("*/.platform")))
     tables = len(list(root.glob("workspace/*.Warehouse/dw/Tables/*.sql")))
     checks = len(quality.CHECK_NAMES)
@@ -465,7 +508,7 @@ def readme_claims(root: Path, record: Record, data: DataNumbers) -> list[str]:
             ],
         ),
         timing_sentence(record),
-        record_note(record),
+        record_note(record, changed),
         readme_limit(record),
         SHORTEST_NOTE,
     ]
@@ -556,7 +599,9 @@ def overhead_block(item: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def benchmark_claims(record: Record, data: dict[int, DataNumbers]) -> list[str]:
+def benchmark_claims(
+    record: Record, data: dict[int, DataNumbers], changed: bool | None
+) -> list[str]:
     replays, amends = plant_defaults()
     claims = [
         f"Measured on {record['date']} with the code of commit {record['commit']}: "
@@ -564,6 +609,7 @@ def benchmark_claims(record: Record, data: dict[int, DataNumbers]) -> list[str]:
         "method, the median of the timed runs.",
         f"Machine: {record['machine']}.",
         machine_note(record),
+        record_note(record, changed),
         scope_note(record),
         f"{replays} planted replays and {amends} planted amendment per batch after "
         "the first",
@@ -605,28 +651,33 @@ def check_text(root: Path, name: str, text: str, claims: list[str]) -> list[str]
     return problems
 
 
-def all_claims(root: Path) -> tuple[dict[str, list[str]], list[str]]:
+Claims = tuple[dict[str, list[str]], list[str], list[str]]
+
+
+def all_claims(root: Path, git: Git | None = None) -> Claims:
     record = load_record(root / RECORD)
     months = [item["months"] for item in record["sizes"]]
     data = {m: synthetic_numbers(record["seed"], m) for m in months}
     first = synthetic_numbers(SEED, MONTHS)
+    changed = merge_changed_since(record["commit"], git)
     claims = {
-        README: readme_claims(root, record, first),
+        README: readme_claims(root, record, first, changed),
         LIMITS: limits_claims(root),
-        BENCH: benchmark_claims(record, data),
+        BENCH: benchmark_claims(record, data, changed),
     }
-    return claims, record_problems(record, data)
+    notes = git_note(record["commit"], changed)
+    return claims, record_problems(record, data), notes
 
 
-def check(root: Path) -> tuple[int, list[str]]:
-    claims, problems = all_claims(root)
+def check(root: Path, git: Git | None = None) -> tuple[int, list[str], list[str]]:
+    claims, problems, notes = all_claims(root, git)
     for name, found in claims.items():
         text = (root / name).read_text(encoding="utf-8")
         problems += check_text(root, name, text, found)
-    return sum(len(found) for found in claims.values()), problems
+    return sum(len(found) for found in claims.values()), problems, notes
 
 
-def main(argv: list[str], root: Path = ROOT) -> int:
+def main(argv: list[str], root: Path = ROOT, git: Git | None = None) -> int:
     parser = CleanParser(
         description="Rebuild the numbers of README, limits and benchmark pages"
     )
@@ -634,11 +685,11 @@ def main(argv: list[str], root: Path = ROOT) -> int:
     args = parser.parse_args(argv)
     try:
         if not args.check:
-            claims, _ = all_claims(root)
+            claims, _, notes = all_claims(root, git)
             blocks = [f"== {n}\n" + "\n\n".join(c) for n, c in claims.items()]
-            show([*blocks, TIMING_NOTE])
+            show([*blocks, *notes, TIMING_NOTE])
             return 0
-        total, problems = check(root)
+        total, problems, notes = check(root, git)
     except (RecordError, OSError, UnicodeDecodeError) as error:
         print(f"error: {clean(error, 400)}", file=sys.stderr)
         return 1
@@ -646,10 +697,10 @@ def main(argv: list[str], root: Path = ROOT) -> int:
         shown = [f"mismatch: {line}" for line in problems[:MAX_PROBLEMS]]
         if len(problems) > MAX_PROBLEMS:
             shown.append(f"and {len(problems) - MAX_PROBLEMS} more")
-        show([*shown, TIMING_NOTE])
+        show([*shown, *notes, TIMING_NOTE])
         return 1
     pages = f"{README}, {LIMITS} and {BENCH}"
-    show([f"ok: {total} statements match {pages}", TIMING_NOTE])
+    show([f"ok: {total} statements match {pages}", *notes, TIMING_NOTE])
     return 0
 
 
