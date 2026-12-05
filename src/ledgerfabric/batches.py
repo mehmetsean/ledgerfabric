@@ -7,6 +7,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from ledgerfabric.pipeline import clean
+
 TABLE_DATES = {
     "journal_lines": "posting_date",
     "ar_invoices": "invoice_date",
@@ -22,6 +24,7 @@ KEYS = {
     "ap_payments": "payment_id",
 }
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+BATCH_ID = re.compile(r"batch_([0-9]{1,9})(?:_[0-9]{4}-[0-9]{2})?")
 REQUIRED = {"journal_lines": ["memo"]}
 AMEND_SUFFIX = " (amended)"
 
@@ -79,6 +82,31 @@ def check_row(row: dict[str | Any, Any], table: str, where: str) -> None:
         valid = False
     if not valid:
         raise BatchError(f"{where} has an invalid date")
+
+
+def pick_batch(batch_id: str, trigger_time: str = "") -> tuple[str, int]:
+    if batch_id:
+        found = BATCH_ID.fullmatch(batch_id)
+        if found is None:
+            raise BatchError(
+                f"batch_id {clean(batch_id, 80)} is not batch_<1 to 9 digits>"
+                " with an optional _YYYY-MM"
+            )
+        return batch_id, int(found.group(1))
+    day = trigger_time[:10]
+    try:
+        valid = DATE.fullmatch(day) is not None and trigger_time[10:11] == "T"
+        if valid:
+            date.fromisoformat(day)
+    except ValueError:
+        valid = False
+    if not valid:
+        raise BatchError(
+            f"no batch_id and the trigger time {clean(trigger_time, 80)}"
+            " does not start with YYYY-MM-DDT"
+        )
+    digits = day.replace("-", "")
+    return f"batch_{digits}", int(digits)
 
 
 def split_batches(

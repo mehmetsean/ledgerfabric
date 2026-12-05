@@ -4,11 +4,11 @@
 
 ## Definition
 
-- Parameters: `batch_id` and `environment`, both of type `string`, with default values.
+- Parameters: `batch_id` and `environment`, both of type `string`. The default of `batch_id` is empty, so a run without parameters, such as a scheduled run, loads the batch named after the day of its trigger time (see Batch of a scheduled run).
 - Activities in order: `nb_bronze_load`, `nb_silver_merge`, `nb_gold_build` (type `TridentNotebook`), then `wh_load_ledger` (type `SqlServerStoredProcedure`), then `nb_quality` (type `TridentNotebook`), each after the one before with condition `Succeeded`.
 - Failure path: `fail_bronze`, `fail_silver`, `fail_gold`, `fail_warehouse` and `fail_quality` (type `Fail`, each with `message` and `errorCode`), each after its step with condition `Failed`.
 - `wh_load_ledger` names the procedure `[dw].[usp_load_ledger]`. Its `linkedService` block holds the `logicalId` of the Warehouse item as `artifactId` and the all zero GUID as `workspaceId`, with no endpoint address (`tests/test_local_run.py::test_the_pipeline_activity_points_at_the_warehouse_item`).
-- Each notebook activity passes `batch_id` from `@pipeline().parameters.batch_id`. The notebook id is the `logicalId` from the notebook's `.platform`, and the workspace id is the all zero GUID.
+- Each notebook activity passes `batch_id` from `@pipeline().parameters.batch_id` and `trigger_time` from `@pipeline().TriggerTime`. The notebook id is the `logicalId` from the notebook's `.platform`, and the workspace id is the all zero GUID.
 
 ## Validator
 
@@ -23,7 +23,7 @@
 - a `TridentNotebook` activity has a `notebookId`
 - a `SqlServerStoredProcedure` activity has a `storedProcedureName` of two parts, schema and name, each made of ASCII letters, digits and `_`, with or without brackets (`[dw].[usp_load_ledger]` or `dw.usp_load_ledger`). An expression is not allowed there. The `linkedService` block is not checked
 - each parameter has a known type (`string`, `int`, `float`, `bool`, `array` or `object`, `string` when `type` is missing) and its `defaultValue` fits that type. A number that is not finite (`NaN`, `Infinity`) fits no type, in a `defaultValue` and in a value given to the local run (`tests/test_pipeline.py::test_run_refuses_a_parameter_of_the_wrong_type`)
-- expressions are read in two places only: a notebook parameter value and a `Fail` message. The whole value `@pipeline().parameters.<name>` is allowed in a notebook parameter, and the text form `@{pipeline().parameters.<name>}` is allowed in both places. Each name must be declared. Any `@pipeline(` or `@{` left after the text forms are taken out is a problem, so nested paths such as `.p.y` or `.p['y']` and mixed forms such as `x @pipeline().parameters.p` are refused
+- expressions are read in two places only: a notebook parameter value and a `Fail` message. The whole values `@pipeline().parameters.<name>` and `@pipeline().TriggerTime` are allowed in a notebook parameter, and the text form `@{pipeline().parameters.<name>}` is allowed in both places. Each name must be declared. Any `@pipeline(` or `@{` left after the text forms are taken out is a problem, so nested paths such as `.p.y` or `.p['y']` and mixed forms such as `x @pipeline().parameters.p` are refused
 - a notebook parameter is a text, a number, `true` or `false`, or an object whose `value` holds one of these or holds an object with a text `value` (the expression form). A missing `value`, a null, a list, a number that is not finite (`NaN`, `Infinity`), a deeper object or a non-text `value` in the inner object is a problem (`tests/test_pipeline.py::test_a_malformed_notebook_parameter_is_refused`)
 - any other value that starts with `@` in a notebook parameter (for example `@utcnow()`) is not checked by `validate`; the step fails when it runs
 - limits: at most 500 activities, at most 1000 `dependsOn` entries per activity, a file of at most 1000000 bytes
@@ -32,9 +32,13 @@ The file is opened once without following links, must be a regular file, and dup
 
 Check: `tests/test_pipeline.py` has one broken fixture per rule, a hypothesis test that random acyclic graphs pass and one back edge fails, a differential test against a naive reference written in the test, and tests that `validate` and `run_local` raise nothing but `PipelineError` on random shapes and random file content.
 
+## Batch of a scheduled run
+
+The schedule in `deploy/pl_ledger_daily.schedule.json` passes no parameters. With the empty `batch_id` default, each batch notebook calls `pick_batch(batch_id, trigger_time)` and loads the folder `Files/batches/batch_<YYYYMMDD>/` of the trigger day, with that number as the batch sequence, so a daily run loads its own folder and not a fixed default (`tests/test_bronze.py::test_a_scheduled_run_loads_the_batch_of_the_trigger_day`). A run given `batch_id` uses it. A folder for the day must exist, or the bronze step fails. The day comes from the first 10 characters of the trigger time as the pipeline passes it; the format of `@pipeline().TriggerTime` on Fabric is written from the Data Factory style and not confirmed, and `pick_batch` refuses a value that does not start with `YYYY-MM-DDT`. The `Fail` messages show the `batch_id` parameter, which is empty for a scheduled run.
+
 ## Local interpreter
 
-`ledgerfabric.pipeline.run_local(pipeline, params, runner, run_procedure=...)` walks the activities in topological order. An activity runs when each dependency ended in one of its listed conditions, and is `Skipped` otherwise. A notebook that raises ends as `Failed`, and the `Failed` branches then run. A `Fail` activity that runs ends as `Failed` with its message and error code. The run exits with 1 when any record is `Failed`. If the runner raises something that is not an `Exception` (for example `KeyboardInterrupt`), the step is recorded as `Failed` with the message `interrupted: <name>` and the error is raised again. A caller that passes a list as `trace` keeps the records written so far. Checks: `tests/test_pipeline.py::test_base_exception_keeps_the_partial_trace`.
+`ledgerfabric.pipeline.run_local(pipeline, params, runner, run_procedure=...)` walks the activities in topological order. `run_local` takes `trigger_time` (a `datetime`, the current time when left out) and passes it to `@pipeline().TriggerTime` as UTC text such as `2027-01-02T06:00:00Z` (`tests/test_pipeline.py::test_the_trigger_time_is_passed_in_utc`). An activity runs when each dependency ended in one of its listed conditions, and is `Skipped` otherwise. A notebook that raises ends as `Failed`, and the `Failed` branches then run. A `Fail` activity that runs ends as `Failed` with its message and error code. The run exits with 1 when any record is `Failed`. If the runner raises something that is not an `Exception` (for example `KeyboardInterrupt`), the step is recorded as `Failed` with the message `interrupted: <name>` and the error is raised again. A caller that passes a list as `trace` keeps the records written so far. Checks: `tests/test_pipeline.py::test_base_exception_keeps_the_partial_trace`.
 
 `ledgerfabric.local.make_runner` runs the notebook through the shim (see [shim.md](shim.md)).
 
@@ -46,7 +50,7 @@ The `rows` value in a record is the row count of the tables of that layer after 
 
 - The `parameters` block and the activity field names are written from the Microsoft Learn definition pages and the Data Factory style. They are confirmed only by an export or a Fabric run, which has not happened.
 - The `SqlServerStoredProcedure` activity and its `linkedService` block (type `DataWarehouse`, `artifactId`, `workspaceId`) are written from the Data Factory style, not from a Learn definition page or an export. No endpoint address is in the file.
-- The interpreter supports only the activity types `TridentNotebook`, `Fail` and, with a procedure runner, `SqlServerStoredProcedure`. A type it does not support is refused before anything runs. For expressions it supports only the two forms listed under Validator. Nested parameter paths, functions and other expression syntax are not supported: `validate` refuses nested paths and leftover `@pipeline(` or `@{` text, and a notebook parameter such as `@utcnow()` fails its step at run time.
+- The interpreter supports only the activity types `TridentNotebook`, `Fail` and, with a procedure runner, `SqlServerStoredProcedure`. A type it does not support is refused before anything runs. For expressions it supports only the forms listed under Validator. Nested parameter paths, functions and other expression syntax are not supported: `validate` refuses nested paths and leftover `@pipeline(` or `@{` text, and a notebook parameter such as `@utcnow()` fails its step at run time.
 - `step` records a `Fail` message it cannot fill in as `Failed` when it is called directly (`tests/test_pipeline.py::test_fill_text_refuses_leftovers_when_called_directly`). `run_local` refuses such a pipeline before running.
 - A dependency with several conditions is met when any one of them holds. How Fabric combines several dependencies is not tried here.
 - No schedule, timeout, retry or concurrency setting is read.

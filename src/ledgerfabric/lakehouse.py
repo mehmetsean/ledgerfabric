@@ -11,6 +11,7 @@ from pyspark.sql import Column, DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import StringType, StructField, StructType
 
+from ledgerfabric.batches import pick_batch
 from ledgerfabric.items import no_duplicates
 from ledgerfabric.pipeline import clean
 from ledgerfabric.session import refuse_lax_casts, refuse_skipping
@@ -130,6 +131,13 @@ def csv_frame(spark: SparkSession, source: str) -> DataFrame:
     reader = reader.option("quote", '"').option("escape", '"')
     reader = reader.option("multiLine", True).option("mode", "FAILFAST")
     return reader.csv(source)
+
+
+def write_bronze(frame: DataFrame, path: str, batch_id: str) -> None:
+    pick_batch(batch_id)
+    writer = frame.write.format("delta").mode("overwrite")
+    writer = writer.option("replaceWhere", f"_batch_id = '{batch_id}'")
+    writer.save(path)
 
 
 def check_header(header: list[str], columns: list[str]) -> None:

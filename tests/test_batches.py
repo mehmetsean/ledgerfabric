@@ -12,6 +12,7 @@ from ledgerfabric.batches import (
     KEYS,
     TABLE_DATES,
     BatchError,
+    pick_batch,
     split_batches,
     write_answer_key,
     write_batch_files,
@@ -259,3 +260,88 @@ def test_property_loader_never_crashes(tmp_path: Path, text: str):
     except BatchError:
         return
     assert all(b.batch_id.startswith("batch_") for b in batches)
+
+
+BAD_ID = " is not batch_<1 to 9 digits> with an optional _YYYY-MM"
+BAD_TIME = " does not start with YYYY-MM-DDT"
+
+
+@pytest.mark.parametrize(
+    ("batch_id", "expected"),
+    [
+        ("batch_001_2025-01", ("batch_001_2025-01", 1)),
+        ("batch_7", ("batch_7", 7)),
+        ("batch_123456789", ("batch_123456789", 123456789)),
+        ("batch_20270102", ("batch_20270102", 20270102)),
+    ],
+)
+def test_pick_batch_takes_a_given_batch_id(
+    batch_id: str, expected: tuple[str, int]
+) -> None:
+    assert pick_batch(batch_id, "2027-03-04T06:00:00Z") == expected
+    assert pick_batch(batch_id) == expected
+
+
+@pytest.mark.parametrize(
+    ("batch_id", "shown"),
+    [
+        ("batch_1234567890", "batch_1234567890"),
+        ("batch_", "batch_"),
+        ("batch_001_2025-1", "batch_001_2025-1"),
+        ("batch_001_2025-01_x", "batch_001_2025-01_x"),
+        ("batch_001\n", "batch_001\\x0a"),
+        ("batch_\u0661", "batch_\u0661"),
+        ("../batch_001", "../batch_001"),
+        ("batch_001'; DROP", "batch_001'; DROP"),
+        ("Batch_001", "Batch_001"),
+        ("b" * 100, "b" * 80 + "..."),
+    ],
+)
+def test_pick_batch_refuses_other_batch_ids(batch_id: str, shown: str) -> None:
+    with pytest.raises(BatchError, match=re.escape(f"batch_id {shown}{BAD_ID}")):
+        pick_batch(batch_id, "2027-03-04T06:00:00Z")
+
+
+@pytest.mark.parametrize(
+    ("trigger", "expected"),
+    [
+        ("2027-01-02T06:00:00Z", ("batch_20270102", 20270102)),
+        ("2027-12-31T23:59:59.9999999Z", ("batch_20271231", 20271231)),
+        ("2028-02-29T00:00:00+05:00", ("batch_20280229", 20280229)),
+    ],
+)
+def test_pick_batch_takes_the_day_of_the_trigger_time(
+    trigger: str, expected: tuple[str, int]
+) -> None:
+    assert pick_batch("", trigger) == expected
+
+
+@pytest.mark.parametrize(
+    "trigger",
+    [
+        "",
+        "2027-01-02",
+        "2027-01-02 06:00:00",
+        "2027-02-30T00:00:00Z",
+        "2027-1-02T0",
+        "x" * 200,
+    ],
+)
+def test_pick_batch_refuses_a_trigger_time_without_a_day(trigger: str) -> None:
+    shown = trigger[:80] + "..." if len(trigger) > 80 else trigger
+    message = f"no batch_id and the trigger time {shown}{BAD_TIME}"
+    with pytest.raises(BatchError, match=re.escape(message)):
+        pick_batch("", trigger)
+
+
+@given(st.text(max_size=40), st.text(max_size=40))
+def test_pick_batch_returns_a_valid_id_or_refuses(batch_id: str, trigger: str) -> None:
+    try:
+        found, sequence = pick_batch(batch_id, trigger)
+    except BatchError:
+        return
+    assert re.fullmatch(r"batch_[0-9]{1,9}(_[0-9]{4}-[0-9]{2})?", found)
+    assert found == batch_id or (
+        not batch_id and found == "batch_" + trigger[:10].replace("-", "")
+    )
+    assert sequence == int(found.split("_")[1])

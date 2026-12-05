@@ -22,6 +22,7 @@
 # PARAMETERS CELL ********************
 
 batch_id = "batch_001_2025-01"
+trigger_time = ""
 schema_path = "/lakehouse/default/Files/schema/tables.json"
 
 # METADATA ********************

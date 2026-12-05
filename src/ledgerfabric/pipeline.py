@@ -9,6 +9,7 @@ import unicodedata
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ NOTEBOOK_TYPE = "TridentNotebook"
 PROCEDURE_TYPE = "SqlServerStoredProcedure"
 PARAM_EXPR = re.compile(r"@pipeline\(\)\.parameters\.(\w+)")
 PARAM_TEXT = re.compile(r"@\{pipeline\(\)\.parameters\.(\w+)\}")
+TRIGGER_EXPR = "@pipeline().TriggerTime"
 PROCEDURE_NAME = re.compile(r"(?:\[(\w+)\]|(\w+))\.(?:\[(\w+)\]|(\w+))", re.ASCII)
 MAX_MESSAGE = 200
 MAX_SHOWN = 80
@@ -364,6 +366,8 @@ def leftover(text: str) -> bool:
 def expression_problems(
     who: str, text: str, whole_ok: bool, declared: dict[str, str]
 ) -> list[str]:
+    if whole_ok and text == TRIGGER_EXPR:
+        return []
     whole = PARAM_EXPR.fullmatch(text) if whole_ok else None
     if whole:
         names = [whole.group(1)]
@@ -393,12 +397,14 @@ def param_value(spec: Any) -> str | int | float | None:
     return None
 
 
-def resolve(spec: Any, params: dict[str, Any]) -> Any:
+def resolve(spec: Any, params: dict[str, Any], trigger: str) -> Any:
     value = param_value(spec)
     if value is None:
         raise ValueError("parameter needs a text, number or true or false value")
     if not isinstance(value, str):
         return value
+    if value == TRIGGER_EXPR:
+        return trigger
     match = PARAM_EXPR.fullmatch(value)
     if match:
         return params[match.group(1)]
@@ -446,6 +452,7 @@ def run_local(
     run_notebook: Runner,
     trace: list[Record] | None = None,
     run_procedure: ProcedureRunner | None = None,
+    trigger_time: datetime | None = None,
 ) -> PipelineRun:
     data, problems = load(pipeline)
     if data is not None:
@@ -463,6 +470,8 @@ def run_local(
                 "which the local run does not support"
             )
     run = PipelineRun(merge_params(data, params), [] if trace is None else trace)
+    moment = datetime.now(UTC) if trigger_time is None else trigger_time
+    trigger = moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     status: dict[str, str] = {}
     order = topological_order(list(activities.values()))
     for name in order:
@@ -473,7 +482,9 @@ def run_local(
             continue
         start = time.perf_counter()
         try:
-            record = step(item, run.params, run_notebook, run_procedure)
+            record = step(
+                item, run.params, run_notebook, run_procedure, trigger=trigger
+            )
         except BaseException as error:
             seconds = time.perf_counter() - start
             message = f"interrupted: {type(error).__name__}"
@@ -499,6 +510,8 @@ def step(
     params: dict[str, Any],
     run_notebook: Runner,
     run_procedure: ProcedureRunner | None = None,
+    *,
+    trigger: str,
 ) -> Record:
     name = item["name"]
     properties = item.get("typeProperties", {})
@@ -516,7 +529,7 @@ def step(
             seconds = time.perf_counter() - start
             return Record(name, "Succeeded", seconds, done, clean(note, MAX_MESSAGE))
         given = {
-            key: resolve(spec, params)
+            key: resolve(spec, params, trigger)
             for key, spec in properties.get("parameters", {}).items()
         }
         rows = run_notebook(properties["notebookId"], given)

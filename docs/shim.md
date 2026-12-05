@@ -5,9 +5,9 @@
 ## What it does
 
 - `get_spark(warehouse)` starts a local Spark session (local[2]) with the Delta extension and catalog.
-- Paths: a notebook writes `Tables/<name>` and `Files/<path>`. `run_notebook(folder, root, spark, params)` rewrites the string prefixes `Tables` and `Files` in each code cell to `<root>/Tables` and `<root>/Files`, then runs the cells in order in one namespace. `table_path(root, name)` gives the same location for tests.
+- Paths: a notebook writes `Tables/<name>` and `Files/<path>` through Spark, and reads the table spec with the Python file API from `/lakehouse/default/Files/schema/tables.json`, the path where Fabric is assumed to show the default lakehouse, not checked ([ADR 17](adr/0017-notebook-bindings.md)). `run_notebook(folder, root, spark, params)` rewrites the string prefixes `Tables`, `Files`, `/lakehouse/default/Tables` and `/lakehouse/default/Files` in each code cell to `<root>/Tables` and `<root>/Files`, then runs the cells in order in one namespace. `table_path(root, name)` gives the same location for tests.
 - Parameters: `read_parameters(text)` reads the assignments in the cell marked `PARAMETERS CELL` with `ast.literal_eval`. `run_notebook` sets the values passed in `params` after that cell runs. An unknown name raises `NotebookError`.
-- Cells marked `METADATA` are skipped.
+- Cells marked `METADATA` are skipped. The `dependencies` block in the first one is read only by the item checker, not by the shim.
 
 ## Batch files
 
@@ -27,7 +27,8 @@ Limits:
 
 - The check holds each file in driver memory. Large files are not measured.
 - Each file is read again for the write. A file that changes during the step is not checked again.
-- The five appends are not one transaction. A write that fails can leave some tables appended.
+- Each bronze table is written with `replaceWhere` on `_batch_id`, so a rerun of a batch replaces its rows instead of adding them again (`tests/test_bronze.py::test_a_rerun_of_a_batch_replaces_its_bronze_rows`). The five writes are not one transaction. A write that fails can leave some tables written; a rerun of the batch replaces them.
+- The batch comes from `pick_batch(batch_id, trigger_time)` in `ledgerfabric.batches`: a given `batch_id` must be `batch_`, 1 to 9 digits and an optional `_YYYY-MM`, and its digits are the batch sequence. An empty `batch_id` takes `batch_<YYYYMMDD>` from the day of `trigger_time` (`tests/test_bronze.py::test_a_scheduled_run_loads_the_batch_of_the_trigger_day`, `tests/test_batches.py::test_pick_batch_takes_the_day_of_the_trigger_time`). Any other value stops the notebook before it reads a file.
 - Not run on Fabric.
 
 ## notebookutils calls
@@ -37,6 +38,6 @@ The notebooks in `workspace/` call no `notebookutils` or `mssparkutils` function
 ## Limits
 
 - Run only trusted notebooks: `run_notebook` executes the cell text as Python.
-- The path rewrite is textual: a regex on quoted string literals, not a parse of the code. A notebook that builds a path from pieces is not mapped.
+- The path rewrite is textual: a regex on quoted string literals, not a parse of the code. A notebook that builds a path from pieces is not mapped. The shim also maps a relative `Files/...` path given to the Python file API, which on Fabric resolves only for Spark; `tests/test_shim.py::test_repo_notebooks_read_the_schema_through_the_mount` checks that the shipped notebooks pass no relative `Files` path to `Path`.
 - The bronze, silver, gold, stream, quality and maintenance notebooks import the `ledgerfabric` package. A Fabric environment with that package attached is not tried.
 - Spark local mode is not a Fabric Spark pool.

@@ -22,6 +22,7 @@
 # PARAMETERS CELL ********************
 
 batch_id = "batch_001_2025-01"
+trigger_time = ""
 schema_path = "/lakehouse/default/Files/schema/tables.json"
 
 # METADATA ********************
@@ -38,10 +39,11 @@ schema_path = "/lakehouse/default/Files/schema/tables.json"
 
 from pathlib import Path
 
+from ledgerfabric.batches import pick_batch
 from ledgerfabric.lakehouse import load_spec, merge_silver
 
 specs = load_spec(Path(schema_path))
-sequence = int(batch_id.split("_")[1])
+batch_id, sequence = pick_batch(batch_id, trigger_time)
 for name, spec in specs.items():
     bronze = spark.read.format("delta").load(f"Tables/bronze_{name}")
     batch = bronze.filter(bronze["_batch_id"] == batch_id)

@@ -22,6 +22,7 @@
 # PARAMETERS CELL ********************
 
 batch_id = "batch_001_2025-01"
+trigger_time = ""
 
 # METADATA ********************
 
@@ -35,8 +36,10 @@ batch_id = "batch_001_2025-01"
 
 # CELL ********************
 
+from ledgerfabric.batches import pick_batch
 from ledgerfabric.lakehouse import build_gold
 
+batch_id, _ = pick_batch(batch_id, trigger_time)
 print(batch_id, build_gold(spark, "Tables"))
 
 # METADATA ********************

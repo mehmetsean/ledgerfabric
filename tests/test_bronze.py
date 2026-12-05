@@ -9,7 +9,7 @@ from pyspark.sql import DataFrame, SparkSession
 
 from flow_tools import ROOT, SPECS
 from ledgerfabric import lakehouse
-from ledgerfabric.batches import Batch, write_batch_files
+from ledgerfabric.batches import Batch, BatchError, write_batch_files
 from ledgerfabric.lakehouse import BatchFileError, csv_frame, read_batch_file
 from ledgerfabric.quality import require_clean, run_checks
 from ledgerfabric.shim import run_notebook
@@ -289,3 +289,66 @@ def test_property_a_written_file_is_read_unchanged_or_refused(
         assert any("\r" in value for row in rows for value in row)
         return
     assert found == expected
+
+
+def bronze_counts(spark: SparkSession, root: Path) -> dict[tuple[str, str, int], int]:
+    found: dict[tuple[str, str, int], int] = {}
+    for table in ("journal_lines", "ar_invoices", "ar_receipts", "ap_invoices"):
+        frame = spark.read.format("delta").load(
+            str(root / "Tables" / f"bronze_{table}")
+        )
+        for row in frame.groupBy("_batch_id", "_batch_seq").count().collect():
+            found[(table, row[0], row[1])] = row[2]
+    return found
+
+
+def test_a_rerun_of_a_batch_replaces_its_bronze_rows(
+    spark: SparkSession, split: Split, tmp_path: Path
+) -> None:
+    root = new_lake(tmp_path / "lake")
+    first, second = split[0][:2]
+    for batch in (first, second):
+        write_batch_files(batch, root / "Files" / "batches")
+    want = {
+        (table, batch.batch_id, batch.sequence): len(batch.rows[table])
+        for batch in (first, second)
+        for table in ("journal_lines", "ar_invoices", "ar_receipts", "ap_invoices")
+    }
+    want = {key: count for key, count in want.items() if count}
+    assert {key[1] for key in want if key[0] == "journal_lines"} == {
+        first.batch_id,
+        second.batch_id,
+    }
+    load(spark, root, first.batch_id, "nb_bronze_load")
+    load(spark, root, second.batch_id, "nb_bronze_load")
+    assert bronze_counts(spark, root) == want
+    load(spark, root, first.batch_id, "nb_bronze_load")
+    load(spark, root, first.batch_id, "nb_bronze_load")
+    assert bronze_counts(spark, root) == want
+
+
+def test_a_scheduled_run_loads_the_batch_of_the_trigger_day(
+    spark: SparkSession, split: Split, tmp_path: Path
+) -> None:
+    root = new_lake(tmp_path / "lake")
+    first = split[0][0]
+    day = Batch(20250201, "batch_20250201", first.columns, first.rows)
+    write_batch_files(day, root / "Files" / "batches")
+    folder = ROOT / "workspace" / "nb_bronze_load.Notebook"
+    params = {"batch_id": "", "trigger_time": "2025-02-01T06:00:00Z"}
+    run_notebook(folder, root, spark, params)
+    found = bronze_counts(spark, root)
+    rows = len(first.rows["journal_lines"])
+    assert found[("journal_lines", "batch_20250201", 20250201)] == rows
+    assert {key[1] for key in found} == {"batch_20250201"}
+
+
+def test_write_bronze_refuses_a_bad_batch_id_before_it_writes(
+    spark: SparkSession, tmp_path: Path
+) -> None:
+    frame = spark.createDataFrame([("a", "x'")], "k string, _batch_id string")
+    path = tmp_path / "Tables" / "bronze_x"
+    message = "batch_id x' is not batch_<1 to 9 digits> with an optional _YYYY-MM"
+    with pytest.raises(BatchError, match=re.escape(message)):
+        lakehouse.write_bronze(frame, str(path), "x'")
+    assert not path.exists()

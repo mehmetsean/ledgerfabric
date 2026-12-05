@@ -22,6 +22,7 @@
 # PARAMETERS CELL ********************
 
 batch_id = "batch_001_2025-01"
+trigger_time = ""
 schema_path = "/lakehouse/default/Files/schema/tables.json"
 
 # METADATA ********************
@@ -40,12 +41,13 @@ from pathlib import Path
 
 from pyspark.sql import functions as F
 
-from ledgerfabric.lakehouse import load_spec, read_batch_file
+from ledgerfabric.batches import pick_batch
+from ledgerfabric.lakehouse import load_spec, read_batch_file, write_bronze
 from ledgerfabric.session import refuse_skipping
 
 refuse_skipping(spark)
 names = ["journal_lines", "ar_invoices", "ar_receipts", "ap_invoices", "ap_payments"]
-sequence = int(batch_id.split("_")[1])
+batch_id, sequence = pick_batch(batch_id, trigger_time)
 specs = load_spec(Path(schema_path))
 frames = {}
 for name in names:
@@ -56,7 +58,7 @@ for name, frame in frames.items():
     frame = frame.withColumn("_batch_id", F.lit(batch_id))
     frame = frame.withColumn("_batch_seq", F.lit(sequence))
     frame = frame.withColumn("_source_file", F.input_file_name())
-    frame.write.format("delta").mode("append").save(f"Tables/bronze_{name}")
+    write_bronze(frame, f"Tables/bronze_{name}", batch_id)
 
 # METADATA ********************
 
