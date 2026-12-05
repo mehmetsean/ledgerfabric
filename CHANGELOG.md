@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
 - Scaffold: pinned stack, license fields, environment tests, local check.
 - Item folder checker for the Fabric Git layout, with a first notebook and a lakehouse item.
@@ -20,3 +20,7 @@
 - Third-party notices list the packages the dependencies need, the downloaded jars and the CI tools.
 - The benchmark scripts refuse a `--work` folder they cannot write, `benchmarks/run.py` says when its data folder is already used, and the demo reports an `--out` path it cannot write in an error line; the number check sees number words next to an underscore or a digit and refuses merge or full reload times below 1 second.
 - Proof script for a real Fabric workspace (`python -m ledgerfabric.proof`, `make proof-plan`): a dry run plan and a run behind `--execute`, tested against a fake Fabric service only; never run on Fabric.
+- README: a short summary, a data flow diagram, a status line for the built version, the setup needs (uv, JDK) before the steps and where CI runs; the detailed limits moved to docs/limits.md, which the number check also reads.
+- README says the merge against full reload times come from a commit before the row hash and merge sequence change.
+- docs/warehouse.md and docs/limits.md state that three dimensions are built from open items only and that `fct_gl_line` holds trial balance rows.
+- docs/spec.md: shorter status line, and the cut or deferred demo page items with their reasons.
