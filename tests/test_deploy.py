@@ -559,12 +559,22 @@ def test_plan_lines_for_both_environments_match_hand_derived_text() -> None:
             "publish Notebook nb_stream_events",
             "publish DataPipeline pl_ledger_daily",
             "publish KQLQueryset qs_events",
-            "publish Warehouse wh_ledger",
+            "publish Warehouse wh_ledger (shell only, no DDL)",
             f"replace in {PIPE}: 5 hit(s) of {ZERO} with $workspace.$id",
             f"set in {PIPE}: {KEY} from DEV to {env}",
+            "bindings: fabric-cicd replaces the notebook lakehouse and"
+            " environment ids itself, so no replace line shows them",
             "unpublish orphans: needs a live workspace, not run",
             "not run: nothing is sent to Fabric",
         ]
+
+
+def test_the_shell_only_kinds_are_shell_only_in_fabric_cicd() -> None:
+    from fabric_cicd import constants
+
+    assert deploy.SHELL_ONLY == ("Warehouse",)
+    assert "Warehouse" in constants.SHELL_ONLY_PUBLISH
+    assert "Notebook" not in constants.SHELL_ONLY_PUBLISH
 
 
 def test_plan_counts_hits_in_the_files(root: Path) -> None:
@@ -576,8 +586,8 @@ def test_plan_counts_hits_in_the_files(root: Path) -> None:
 def test_plan_uses_the_value_of_the_chosen_environment(root: Path) -> None:
     data = good()
     data["key_value_replace"][0]["replace_value"]["PROD"] = "LIVE"
-    assert checked_plan(root, data, "PROD")[-3].endswith("from DEV to LIVE")
-    assert checked_plan(root, data, "PPE")[-3].endswith("from DEV to PPE")
+    assert checked_plan(root, data, "PROD")[-4].endswith("from DEV to LIVE")
+    assert checked_plan(root, data, "PPE")[-4].endswith("from DEV to PPE")
 
 
 def test_plan_ignores_non_item_folders_and_files(root: Path) -> None:

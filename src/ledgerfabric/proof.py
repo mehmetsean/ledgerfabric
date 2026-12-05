@@ -41,9 +41,11 @@ from ledgerfabric.proof_http import (
 from ledgerfabric.proof_steps import (
     DATABASE,
     JOB_DEADLINE,
+    LIMIT,
     MAX_FILE_BYTES,
     MAX_TOTAL_BYTES,
     PREFIX,
+    SHELL_LIMIT,
     activity_runs,
     check_proof_name,
     create_workspace,
@@ -96,6 +98,7 @@ STEPS = (
     "delete workspace",
     "write evidence",
 )
+EXIT_CODES = {"passed": 0, "failed": 1, "passed with known limit": 3}
 COUNTS = "row counts from the Delta logs of the lakehouse tables through OneLake"
 NOTICE = (
     "Synthetic data. All rights reserved by Mehmet Tuzunkan. You may view this "
@@ -278,8 +281,13 @@ class Run:
     def mark(self, step: str, status: str, detail: str) -> None:
         self.steps[step] = Step(step, status, detail)
 
-    def passed(self) -> bool:
-        return all(s.status == "ok" for s in self.steps.values())
+    def result(self, names: tuple[str, ...] = STEPS) -> str:
+        found = {self.steps[name].status for name in names}
+        if found == {"ok"}:
+            return "passed"
+        if found == {"ok", LIMIT}:
+            return "passed with known limit"
+        return "failed"
 
 
 @dataclass
@@ -326,8 +334,10 @@ def run_steps(ctx: Context, run: Run, setup: Setup, api: Api) -> None:
         run.mark(current, "ok" if status == "Completed" else "failed", status)
         current = "activity runs"
         run.runs = activity_runs(ctx, run.space, job, run.started)
-        good, detail = runs_verdict(run.runs)
-        run.mark(current, "ok" if good else "failed", detail)
+        verdict, detail = runs_verdict(run.runs)
+        run.mark(current, verdict, detail)
+        if verdict == LIMIT and status == "Failed":
+            run.mark("run pipeline", LIMIT, f"{status}, {SHELL_LIMIT}")
         current = "row counts"
         try:
             run.counts = row_counts(ctx, run.space, lakehouse, setup.expected)
@@ -405,7 +415,9 @@ def finish(ctx: Context, run: Run, setup: Setup) -> None:
         run.mark("write evidence", "failed", str(error))
     for step in run.steps.values():
         say(ctx.out, f"{step.name}: {step.status} {clean(step.detail, 200)}".rstrip())
-    say(ctx.out, f"result: {'passed' if run.passed() else 'failed'}")
+    if run.result() == "passed with known limit":
+        say(ctx.out, f"known limit: {SHELL_LIMIT}")
+    say(ctx.out, f"result: {run.result()}")
     if stopped is not None:
         raise stopped
 
@@ -442,10 +454,19 @@ def runs_record(runs: list[dict[str, Any]] | None) -> object:
 
 def evidence_files(run: Run) -> dict[str, str]:
     steps = [vars(step) for step in run.steps.values() if step.name in STEPS[:-1]]
+    result = run.result(STEPS[:-1])
+    limit = SHELL_LIMIT if result == "passed with known limit" else None
     lines = [NOTICE, "Screenshots to take by hand during the run:"]
     lines += [f"[ ] {item}" for item in SCREENSHOTS]
     return {
-        "steps.json": as_json({"workspace": run.name, "steps": steps}),
+        "steps.json": as_json(
+            {
+                "workspace": run.name,
+                "result": result,
+                "known_limit": limit,
+                "steps": steps,
+            }
+        ),
         "job_status.json": as_json(job_record(run.job)),
         "activity_runs.json": as_json(runs_record(run.runs)),
         "row_counts.json": as_json(run.counts),
@@ -599,7 +620,7 @@ def execute(args: argparse.Namespace, hooks: Hooks) -> int:
         run_steps(ctx, run, setup, api)
     finally:
         finish(ctx, run, setup)
-    return 0 if run.passed() else 1
+    return EXIT_CODES[run.result()]
 
 
 def main(argv: list[str] | None = None, hooks: Hooks | None = None) -> int:

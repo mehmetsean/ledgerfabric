@@ -32,6 +32,11 @@ SECTIONS: dict[str, tuple[str, set[str]]] = {
         {"find_key", "replace_value", "item_type", "item_name"},
     ),
 }
+SHELL_ONLY = ("Warehouse",)
+BINDINGS = (
+    "bindings: fabric-cicd replaces the notebook lakehouse and environment ids"
+    " itself, so no replace line shows them"
+)
 REQUIRED = ("replace_value", "item_type", "item_name")
 ZERO_GUID = "00000000-0000-0000-0000-000000000000"
 HEX_ID = re.compile(r"(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])", re.IGNORECASE)
@@ -409,7 +414,8 @@ def plan_lines(root: Path, data: dict[str, Any], environment: str) -> list[str]:
     lines = [f"environment {environment}"]
     for folder in item_folders(root):
         name, kind = folder.stem, folder.suffix.removeprefix(".")
-        lines.append(f"publish {kind} {name}")
+        note = " (shell only, no DDL)" if kind in SHELL_ONLY else ""
+        lines.append(f"publish {kind} {name}{note}")
     for entry in data.get("find_replace", []):
         folder = target_folder(root, entry)
         new = entry["replace_value"][environment]
@@ -426,6 +432,7 @@ def plan_lines(root: Path, data: dict[str, Any], environment: str) -> list[str]:
             f"set in {folder.name}: {entry['find_key']} from {clean(old)}"
             f" to {clean(new)}"
         )
+    lines.append(BINDINGS)
     lines.append("unpublish orphans: needs a live workspace, not run")
     lines.append("not run: nothing is sent to Fabric")
     return lines

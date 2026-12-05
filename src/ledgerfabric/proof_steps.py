@@ -35,6 +35,13 @@ MAX_TOTAL_BYTES = 64 * 1024 * 1024
 DATABASE = "kdb_events"
 RUNNING = ("NotStarted", "InProgress")
 FINISHED = ("Completed", "Failed", "Cancelled", "Deduped")
+LAKE_NOTEBOOKS = ("nb_bronze_load", "nb_silver_merge", "nb_gold_build")
+WAREHOUSE_STEP = "wh_load_ledger"
+QUALITY_STEP = "nb_quality"
+SHELL_LIMIT = "warehouse published as a shell by fabric-cicd 1.4.0, see ADR 18"
+OK = "ok"
+LIMIT = "known limit"
+FAILED = "failed"
 
 
 def check_proof_name(name: object) -> str:
@@ -233,14 +240,48 @@ def activity_runs(
     return runs
 
 
-def runs_verdict(runs: list[dict[str, Any]]) -> tuple[bool, str]:
+def allowed_statuses(name: str, shell: bool) -> tuple[str, ...]:
+    if name == WAREHOUSE_STEP:
+        return ("Failed",) if shell else ("Succeeded",)
+    if name == QUALITY_STEP:
+        return ("Skipped",) if shell else ("Succeeded",)
+    if name == "fail_warehouse" and shell:
+        return ("Succeeded", "Failed", "Skipped")
+    if name.startswith("fail_"):
+        return ("Skipped",)
+    return ("Succeeded",)
+
+
+def runs_verdict(runs: list[dict[str, Any]]) -> tuple[str, str]:
     if not runs:
-        return False, "no activity runs"
-    bad = [run["activityName"] for run in runs if run["status"] != "Succeeded"]
+        return FAILED, "no activity runs"
+    seen: dict[str, list[str]] = {}
+    for run in runs:
+        seen.setdefault(run["activityName"], []).append(run["status"])
+    needed = [*LAKE_NOTEBOOKS, WAREHOUSE_STEP]
+    missing = [name for name in needed if name not in seen]
+    shell = WAREHOUSE_STEP in seen and set(seen[WAREHOUSE_STEP]) == {"Failed"}
+    if not shell and WAREHOUSE_STEP in seen and QUALITY_STEP not in seen:
+        missing.append(QUALITY_STEP)
+    bad = [
+        clean(name, 40)
+        for name, statuses in seen.items()
+        if any(s not in allowed_statuses(name, shell) for s in statuses)
+    ]
+    parts = []
     if bad:
-        names = ", ".join(clean(name, 40) for name in bad[:10])
-        return False, f"{len(bad)} of {len(runs)} not Succeeded: {names}"
-    return True, f"{len(runs)} activity runs Succeeded"
+        shown = ", ".join(bad[:10])
+        parts.append(f"{len(bad)} of {len(seen)} activities not as expected: {shown}")
+    if missing:
+        parts.append(f"missing: {', '.join(missing)}")
+    if parts:
+        return FAILED, "; ".join(parts)
+    if shell:
+        return LIMIT, (
+            f"{SHELL_LIMIT}: {WAREHOUSE_STEP} Failed, {QUALITY_STEP} did not run,"
+            f" {', '.join(LAKE_NOTEBOOKS)} Succeeded"
+        )
+    return OK, f"{len(runs)} activity runs, the five main activities Succeeded"
 
 
 def run_queries(

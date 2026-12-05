@@ -6,6 +6,7 @@ import re
 import runpy
 import shutil
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,7 @@ from ledgerfabric.items import check_workspace
 from ledgerfabric.proof_build import (
     ENVIRONMENT,
     LIBRARIES,
+    STACK,
     WHEEL,
     BuildError,
     fabric_wheel,
@@ -388,3 +390,15 @@ def test_the_environment_asks_for_runtime_2_and_names_no_pool() -> None:
     assert data["spark_conf"] == {"spark.sql.ansi.enabled": "true"}
     page = (ROOT / "docs" / "proof.md").read_text(encoding="utf-8")
     assert "(`runtime_version` `2.0`," in page
+
+
+def test_the_fabric_wheel_keeps_exact_pins_named_in_the_proof_risks() -> None:
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    kept = [
+        dep
+        for dep in project["project"]["dependencies"]
+        if dep.split("==")[0] not in STACK
+    ]
+    assert kept == ["sqlglot==30.35.0", "duckdb==2.0.1", "pyyaml==6.0.4"]
+    risks = (ROOT / "docs" / "proof.md").read_text(encoding="utf-8")
+    assert "`sqlglot==30.35.0`, `duckdb==2.0.1` and `pyyaml==6.0.4`" in risks
