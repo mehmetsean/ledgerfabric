@@ -603,6 +603,81 @@ def test_plan_ignores_non_item_folders_and_files(root: Path) -> None:
     assert checked_plan(root, good(), "PPE") == before
 
 
+def bindings_lines(root: Path) -> list[str]:
+    plan = checked_plan(root, good(), "PPE")
+    return [line for line in plan if line.startswith("bindings:")]
+
+
+def set_meta(folder: Path, deps: object) -> None:
+    meta = json.dumps({"dependencies": deps}, indent=2).splitlines()
+    head = "\n".join(
+        ["# METADATA ********************", ""] + [f"# META {line}" for line in meta]
+    )
+    (folder / "notebook-content.py").write_text(head + "\n", encoding="utf-8")
+
+
+def notebooks(root: Path) -> list[Path]:
+    return sorted(root.glob("*.Notebook"))
+
+
+def test_plan_names_both_bindings_for_the_shipped_notebooks() -> None:
+    assert bindings_lines(WORKSPACE) == [
+        "bindings: fabric-cicd replaces the notebook lakehouse and"
+        " environment ids itself, so no replace line shows them"
+    ]
+
+
+def test_plan_has_no_bindings_line_without_notebooks(root: Path) -> None:
+    for folder in notebooks(root):
+        shutil.rmtree(folder)
+    plan = checked_plan(root, good(), "PPE")
+    assert not any(line.startswith("bindings") for line in plan)
+    assert plan[-2:] == [
+        "unpublish orphans: needs a live workspace, not run",
+        "not run: nothing is sent to Fabric",
+    ]
+
+
+def test_plan_has_no_bindings_line_for_notebooks_without_bindings(
+    root: Path,
+) -> None:
+    for folder in notebooks(root):
+        set_meta(folder, {})
+    assert bindings_lines(root) == []
+    assert [p.rule for p in check_workspace(root)].count("lakehouse_binding") == 6
+
+
+def test_plan_names_only_the_bindings_the_notebooks_hold(root: Path) -> None:
+    lake = {"default_lakehouse": GUID_TEXT}
+    env = {"environmentId": GUID_TEXT}
+    for folder in notebooks(root):
+        set_meta(folder, {"lakehouse": lake, "environment": "x"})
+    assert bindings_lines(root) == [
+        "bindings: fabric-cicd replaces the notebook lakehouse ids itself,"
+        " so no replace line shows them"
+    ]
+    for folder in notebooks(root):
+        set_meta(folder, {"lakehouse": {"default_lakehouse": ""}, "environment": env})
+    assert bindings_lines(root) == [
+        "bindings: fabric-cicd replaces the notebook environment ids itself,"
+        " so no replace line shows them"
+    ]
+
+
+def test_plan_skips_notebook_sources_it_cannot_read(root: Path) -> None:
+    first, second, third, *rest = notebooks(root)
+    (first / "notebook-content.py").unlink()
+    (first / "notebook-content.sql").write_text("SELECT 1\n", encoding="utf-8")
+    (second / "notebook-content.py").unlink()
+    (second / "notebook-content.py").mkdir()
+    (third / "notebook-content.py").write_text(
+        "# METADATA\n# META [\n", encoding="utf-8"
+    )
+    for folder in rest:
+        set_meta(folder, [])
+    assert bindings_lines(root) == []
+
+
 def test_plan_refuses_bad_input(root: Path) -> None:
     with pytest.raises(
         DeployError, match=re.escape("environment must be one of PPE, PROD")

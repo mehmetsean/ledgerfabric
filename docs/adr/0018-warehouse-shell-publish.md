@@ -18,7 +18,7 @@ Rules of the verdict (`ledgerfabric.proof_steps.runs_verdict`):
 - Otherwise `wh_load_ledger` and `nb_quality` must be listed and `Succeeded`, and every `fail_` activity must be missing or `Skipped`.
 - Any other status of any activity fails the run.
 
-Any `Failed` of `wh_load_ledger` counts as the known limit, also one with another cause such as a SQL, permission or data error; the run cannot tell them apart without a real run. That is why the result is called unverified and never passed. The error code (at most 80 characters) and message (at most 300 characters) of each activity run are kept, cleaned, in `activity_runs.json` (`tests/test_proof_run.py::test_the_warehouse_error_is_kept_cleaned_in_the_evidence`).
+Any `Failed` of `wh_load_ledger` counts as the known limit, also one with another cause such as a SQL, permission or data error; the run cannot tell them apart without a real run. That is why the result is called unverified and never passed. The error code and message of each activity run are kept, cleaned, in `activity_runs.json`: the first 80 and 300 characters of the text Fabric sends, counted before each control character becomes an escape such as `\x07`, so a kept value can be longer (`tests/test_proof_run.py::test_the_warehouse_error_is_kept_cleaned_in_the_evidence`).
 
 Not confirmed: whether Fabric lists activities that did not run, whether it shows them as `Skipped`, and which status a `Fail` activity that ran gets. The verdict accepts the forms above for that reason.
 
