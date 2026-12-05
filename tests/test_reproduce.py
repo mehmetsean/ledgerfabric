@@ -762,6 +762,8 @@ def test_make_all_runs_the_number_check() -> None:
 
 def fake_git(ancestor: tuple[int, str] | None, later: tuple[int, str] | None) -> rr.Git:
     def call(args: list[str]) -> rr.GitResult:
+        if args[0] == "rev-parse":
+            return (0, "false\n")
         if args[0] == "merge-base":
             assert args == ["merge-base", "--is-ancestor", "abc1234", rr.HASH_CHANGE]
             return ancestor
@@ -827,15 +829,47 @@ def test_a_record_after_the_change_needs_the_short_note(
 
 
 def fake_after(args: list[str]) -> rr.GitResult:
+    if args[0] == "rev-parse":
+        return (0, "false\n")
     return (1, "") if args[0] == "merge-base" else (0, "")
 
 
+def fake_shallow(answer: rr.GitResult) -> rr.Git:
+    def call(args: list[str]) -> rr.GitResult:
+        if args[0] == "rev-parse":
+            assert args == ["rev-parse", "--is-shallow-repository"]
+            return answer
+        return (1, "") if args[0] == "merge-base" else (0, "")
+
+    return call
+
+
+@pytest.mark.parametrize(
+    "answer", [(0, "true\n"), (0, ""), (0, "maybe\n"), (128, "false\n"), None]
+)
+def test_a_cut_or_unknown_history_gives_no_answer(answer: rr.GitResult) -> None:
+    assert rr.merge_changed_since("abc1234", fake_shallow(answer)) is None
+
+
+@pytest.mark.parametrize("git", [fake_shallow((0, "true\n")), lambda args: None])
+def test_the_committed_pages_pass_without_full_history(
+    git: rr.Git, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert rr.main(["--check"], ROOT, git) == 0
+    out = capsys.readouterr().out
+    assert "mismatch" not in out
+    assert "not checked: git cannot tell if commit 794db32" in out
+
+
 def test_the_real_history_puts_the_record_before_the_change() -> None:
-    known = rr.run_git(["cat-file", "-e", "794db32^{commit}"])
-    if known is None or known[0] != 0:
-        pytest.skip("shallow clone or no git: commit 794db32 is not in the history")
-    assert rr.merge_changed_since("794db32") is True
-    assert rr.git_note("794db32", rr.merge_changed_since("794db32")) == []
+    shallow = rr.run_git(["rev-parse", "--is-shallow-repository"])
+    assert shallow is not None and shallow[0] == 0
+    found = rr.merge_changed_since("794db32")
+    if shallow[1].strip() == "true":
+        assert found is None
+    else:
+        assert found is True
+        assert rr.git_note("794db32", found) == []
 
 
 def test_run_git_gives_none_when_git_cannot_start(

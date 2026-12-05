@@ -432,6 +432,9 @@ def run_git(args: list[str]) -> GitResult:
 
 def merge_changed_since(commit: str, git: Git | None = None) -> bool | None:
     call = git or run_git
+    shallow = call(["rev-parse", "--is-shallow-repository"])
+    if shallow is None or shallow[0] != 0 or shallow[1].strip() != "false":
+        return None
     ancestor = call(["merge-base", "--is-ancestor", commit, HASH_CHANGE])
     later = call(["log", "--oneline", f"{commit}..HEAD", "--", LAKEHOUSE])
     if ancestor is None or later is None:
