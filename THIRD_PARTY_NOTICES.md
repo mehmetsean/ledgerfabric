@@ -1,10 +1,10 @@
 # Third-party notices
 
-Runtime dependencies: pyspark (pinned 4.1.0), delta-spark (pinned 4.1.0), sqlglot (pinned 30.35.0), duckdb (pinned 2.0.1), py4j (pinned 0.10.9.9) and pyyaml (pinned 6.0.4). pyspark 4.1.0 needs py4j, and `ledgerfabric.stream` imports it to catch folder listing errors. `ledgerfabric.deploy` uses pyyaml to read `parameter.yml`. The optional extra `deploy` and the dev tools add fabric-cicd (pinned 1.4.0), which `ledgerfabric.deploy` imports only inside one function. Each keeps its own license. Licenses as listed in the installed package metadata (check: `.venv/bin/python scripts/list_licenses.py`):
+Runtime dependencies: pyspark (pinned 4.1.0), delta-spark (pinned 4.1.0), sqlglot (pinned 30.38.0), duckdb (pinned 2.0.1), py4j (pinned 0.10.9.9) and pyyaml (pinned 6.0.4). pyspark 4.1.0 needs py4j, and `ledgerfabric.stream` imports it to catch folder listing errors. `ledgerfabric.deploy` uses pyyaml to read `parameter.yml`. The optional extra `deploy` and the dev tools add fabric-cicd (pinned 1.4.0), which `ledgerfabric.deploy` imports only inside one function. Each keeps its own license. Licenses as listed in the installed package metadata (check: `.venv/bin/python scripts/list_licenses.py`):
 
 - pyspark 4.1.0: Apache-2.0
 - delta-spark 4.1.0: Apache-2.0
-- sqlglot 30.35.0: MIT
+- sqlglot 30.38.0: MIT
 - duckdb 2.0.1: MIT License (classifier)
 - py4j 0.10.9.9: BSD License
 - pyyaml 6.0.4: MIT
@@ -31,7 +31,7 @@ Pinned in pyproject.toml:
 
 - pytest 9.2.0: MIT
 - pytest-cov 7.1.0: MIT
-- hypothesis 6.170.17: MPL-2.0
+- hypothesis 6.170.29: MPL-2.0
 - ruff 0.17.6: MIT
 - mypy 2.4.1: MIT
 - fabric-cicd 1.4.0: MIT
