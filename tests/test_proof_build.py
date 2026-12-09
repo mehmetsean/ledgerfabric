@@ -39,7 +39,7 @@ REQUIRES = [
     "Requires-Dist: duckdb==2.0.1",
     "Requires-Dist: py4j==0.10.9.9",
     "Requires-Dist: pyspark==4.1.0",
-    "Requires-Dist: sqlglot==30.35.0",
+    "Requires-Dist: sqlglot==30.38.0",
     'Requires-Dist: fabric-cicd==1.4.0; extra == "deploy"',
 ]
 HEAD = ["Metadata-Version: 2.4", "Name: ledgerfabric", f"Version: {__version__}"]
@@ -96,7 +96,7 @@ def test_the_build_writes_the_workspace_copy_and_the_files(tmp_path: Path) -> No
     assert wheel_problem(space) is None
     with zipfile.ZipFile(space / ENVIRONMENT / LIBRARIES / WHEEL) as wheel:
         meta = wheel.read(f"{INFO}/METADATA").decode()
-    assert "Requires-Dist: sqlglot==30.35.0" in meta.splitlines()
+    assert "Requires-Dist: sqlglot==30.38.0" in meta.splitlines()
     assert "Requires-Dist: pyspark==4.1.0" not in meta.split("\n\n")[0]
     assert not (ROOT / "workspace" / ENVIRONMENT / "Libraries").exists()
     assert (out / "deploy" / "pl_ledger_daily.schedule.json").is_file()
@@ -310,7 +310,7 @@ def test_the_fabric_wheel_drops_only_the_spark_stack(tmp_path: Path) -> None:
         "Metadata-Version: 2.4\nName: ledgerfabric\n"
         f"Version: {__version__}\n"
         "Requires-Dist: duckdb==2.0.1\n"
-        "Requires-Dist: sqlglot==30.35.0\n"
+        "Requires-Dist: sqlglot==30.38.0\n"
         'Requires-Dist: fabric-cicd==1.4.0; extra == "deploy"\n'
         "\nREADME text\nRequires-Dist: pyspark==4.1.0 in the text\n"
     )
@@ -399,6 +399,6 @@ def test_the_fabric_wheel_keeps_exact_pins_named_in_the_proof_risks() -> None:
         for dep in project["project"]["dependencies"]
         if dep.split("==")[0] not in STACK
     ]
-    assert kept == ["sqlglot==30.35.0", "duckdb==2.0.1", "pyyaml==6.0.4"]
+    assert kept == ["sqlglot==30.38.0", "duckdb==2.0.1", "pyyaml==6.0.4"]
     risks = (ROOT / "docs" / "proof.md").read_text(encoding="utf-8")
-    assert "`sqlglot==30.35.0`, `duckdb==2.0.1` and `pyyaml==6.0.4`" in risks
+    assert "`sqlglot==30.38.0`, `duckdb==2.0.1` and `pyyaml==6.0.4`" in risks

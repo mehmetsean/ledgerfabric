@@ -5,7 +5,7 @@ from importlib.metadata import version
 PINS = {
     "pyspark": "4.1.0",
     "delta-spark": "4.1.0",
-    "sqlglot": "30.35.0",
+    "sqlglot": "30.38.0",
     "duckdb": "2.0.1",
     "py4j": "0.10.9.9",
 }
