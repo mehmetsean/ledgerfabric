@@ -11,7 +11,7 @@ requires-python = ">=3.13"
 license = "LicenseRef-Proprietary"
 license-files = ["LICENSE"]
 dependencies = [
-    "pyspark==4.1.0",
+    "pyspark==4.3.0",
     "delta-spark==4.1.0",
     "sqlglot==30.38.0",
     "duckdb==2.0.1",
