@@ -225,6 +225,9 @@ def parse(text: str) -> list[exp.Expr]:
     except RecursionError as error:
         raise TsqlError("cannot parse: nested too deep") from error
     except SqlglotError as error:
+        # sqlglot 30.40 wraps parser recursion in a ParseError.
+        if isinstance(error.__cause__, RecursionError):
+            raise TsqlError("cannot parse: nested too deep") from error
         first = (str(error).strip().splitlines() or [""])[0]
         raise TsqlError(f"cannot parse: {clean(first, 200)}") from error
     return [tree for tree in trees if tree is not None]

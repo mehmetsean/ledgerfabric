@@ -328,6 +328,15 @@ def test_parse_refuses_deep_nesting() -> None:
         parse("SELECT " + "(" * 3000 + "1" + ")" * 3000)
 
 
+def test_parse_handles_unwrapped_recursion(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(text: str, read: str) -> None:
+        raise RecursionError
+
+    monkeypatch.setattr("sqlglot.parse", fail)
+    with refuse("cannot parse: nested too deep"):
+        parse("SELECT 1")
+
+
 @pytest.mark.parametrize(
     "text, expected",
     [
