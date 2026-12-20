@@ -32,7 +32,7 @@ Pinned in pyproject.toml:
 - pytest 9.2.0: MIT
 - pytest-cov 7.1.0: MIT
 - hypothesis 6.170.29: MPL-2.0
-- ruff 0.17.6: MIT
+- ruff 0.17.7: MIT
 - mypy 2.4.1: MIT
 - fabric-cicd 1.4.0: MIT
 
